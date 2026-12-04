@@ -344,9 +344,93 @@ const getAvailabilityLabel = (
   }
 };
 
+const FREEHAND_SUPPORTED_PROVIDERS = new Set([
+  'openai',
+  'openai-chat',
+  'chat',
+  'chat-completions',
+  'response',
+  'responses',
+  'openai-responses',
+  'anthropic',
+  'claude',
+  'gemini',
+  'google',
+]);
+
+const DEFAULT_FREEHAND_REASONING_EFFORTS = ['off', 'low', 'medium', 'high', 'xhigh'];
+
+const isFreehandSelectableModel = (model: AIModelConfig): boolean => {
+  const provider = model.provider?.trim().toLowerCase();
+  return Boolean(
+    model.id?.trim()
+    && model.model_name?.trim()
+    && provider
+    && FREEHAND_SUPPORTED_PROVIDERS.has(provider)
+    && isSelectableTextChatModel(model),
+  );
+};
+
+const toFreehandModelInfo = (
+  localModel: AIModelConfig,
+  fallbackContextWindow?: number,
+): ModelInfo => {
+  const providerName = getProviderDisplayName(localModel);
+  return {
+    id: localModel.id || '',
+    configName: localModel.name,
+    modelName: localModel.model_name,
+    providerName,
+    provider: localModel.provider,
+    providerKey: getProviderInstanceId(localModel)
+      || `${localModel.provider}:${providerName}:${localModel.base_url ?? ''}`,
+    contextWindow: localModel.context_window ?? fallbackContextWindow,
+    maxOutputTokens: localModel.max_tokens,
+  };
+};
+
+const parseFreehandSnapshotModel = (
+  model: AcpSessionOptions['availableModels'][number],
+  stripEffort: boolean,
+  fallbackProvider: string,
+): ModelInfo => {
+  // Fallback before local config loads (also handles older Rust binaries that
+  // put channel name in `model.name` and "<proto> / <model_name>" in `model.description`).
+  const slashIndex = model.description?.lastIndexOf(' / ') ?? -1;
+  const parsedModelName = slashIndex >= 0 ? model.description!.slice(slashIndex + 3).trim() : '';
+  const rawName = (stripEffort ? stripAcpModelEffortSuffix(model.name) : model.name).trim();
+  const explicitProvider = getAcpModelProviderName(model);
+  const isWireProtocolLabel = explicitProvider === 'Chat Completions'
+    || explicitProvider === 'OpenAI Responses'
+    || explicitProvider === 'Anthropic';
+  const modelName = parsedModelName || rawName;
+  const providerName = (!isWireProtocolLabel && explicitProvider)
+    || (parsedModelName && rawName && rawName !== parsedModelName ? rawName : undefined)
+    || explicitProvider
+    || fallbackProvider;
+  return {
+    id: model.id,
+    configName: model.name,
+    modelName,
+    providerName,
+    provider: 'acp',
+    contextWindow: model.contextWindow,
+  };
+};
+
+const resolveFreehandSupportedReasoningEfforts = (
+  localModel: AIModelConfig | undefined,
+): string[] | undefined => {
+  if (!localModel) return undefined;
+  return localModel.supported_reasoning_efforts?.length
+    ? localModel.supported_reasoning_efforts
+    : DEFAULT_FREEHAND_REASONING_EFFORTS;
+};
+
 const syncAcpContextUsageToStore = (
   sessionId: string | undefined,
   options: AcpSessionOptions,
+  localModels?: readonly AIModelConfig[],
 ): void => {
   if (!sessionId) {
     return;
@@ -360,8 +444,14 @@ const syncAcpContextUsageToStore = (
   const activeModel = activeModelId
     ? options.availableModels.find(model => model.id === activeModelId)
     : undefined;
-  if (activeModel?.contextWindow && activeModel.contextWindow > 0) {
-    store.updateSessionMaxContextTokens(sessionId, activeModel.contextWindow);
+  const localContextWindow = activeModelId
+    ? localModels?.find(model => model.id === activeModelId)?.context_window
+    : undefined;
+  const contextWindow = localContextWindow && localContextWindow > 0
+    ? localContextWindow
+    : activeModel?.contextWindow;
+  if (contextWindow && contextWindow > 0) {
+    store.updateSessionMaxContextTokens(sessionId, contextWindow);
   }
 };
 
@@ -398,6 +488,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [configEpoch, setConfigEpoch] = useState(deviceSurfaceScope.epoch);
   const [loadedModels, setAllModels] = useState<AIModelConfig[]>([]);
   const allModels = configEpoch === deviceSurfaceScope.epoch ? loadedModels : EMPTY_MODELS;
+  const allModelsRef = useRef<AIModelConfig[]>(allModels);
+  allModelsRef.current = allModels;
   const { catalog: modelCatalog, status: catalogLoadState } = useSyncExternalStore(
     modelCatalogStore.subscribe, modelCatalogStore.getSnapshot, modelCatalogStore.getSnapshot,
   );
@@ -536,6 +628,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const isAntigravity = acpClientId === 'antigravity';
   const isOmp = acpClientId === 'omp';
   const isManagedAcp = isAntigravity || isOmp;
+  const isRemoteAcpWorkspace = Boolean(
+    activeSession?.remoteConnectionId || activeSession?.config.remoteConnectionId,
+  );
+  const isLocalFreehand = acpClientId === 'freehand' && !isRemoteAcpWorkspace;
   const persistModeDefault = persistSharedModeDefault && activeSession?.sessionKind !== 'btw';
   const targetIsSubagent = isSubagentSession || activeSession?.sessionKind === 'subagent';
 
@@ -776,7 +872,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       if (requestId !== acpOptionsLoadRequestRef.current || !scope.isCurrent()
         || modelSelectionScopeRef.current !== modelSelectionScopeKey) return;
       setAcpOptions(options);
-      syncAcpContextUsageToStore(sessionId, options);
+      syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       if (reason === 'open' && (options.needsInitialOptions || managedAcpNeedsConnection)) {
         await loadAcpOptions('connect');
       } else {
@@ -807,6 +903,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     acpClientId,
     isAcpDraft,
     isAcpSession,
+    isLocalFreehand,
     isManagedAcp,
     sessionId,
     activeSession?.config.workspaceId,
@@ -903,50 +1000,35 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         };
       });
     }
+    const fallbackProvider = acpEngineDisplayName || acpClientId || 'External';
     const stripEffort = resolveAcpReasoningState(acpOptions.configOptions ?? []) !== null;
+    // In-process Freehand reads its live catalog from Flint's configured `ai.models`.
+    // Existing conversations restore a persisted `acpSessionOptions` snapshot, so project
+    // the current enabled config directly to pick up newly added/updated models immediately.
+    if (isLocalFreehand && configLoadState === 'ready') {
+      const snapshotContextById = new Map(
+        acpOptions.availableModels.map(model => [model.id, model.contextWindow]),
+      );
+      return allModels
+        .filter(isFreehandSelectableModel)
+        .map(localModel => toFreehandModelInfo(
+          localModel,
+          localModel.id ? snapshotContextById.get(localModel.id) : undefined,
+        ));
+    }
     return acpOptions.availableModels.map(model => {
       if (acpClientId === 'freehand') {
-        const localModel = allModels.find(m => m.id === model.id);
+        const localModel = !isRemoteAcpWorkspace
+          ? allModels.find(m => m.id === model.id)
+          : undefined;
         if (localModel) {
-          const providerName = getProviderDisplayName(localModel);
-          return {
-            id: model.id,
-            configName: localModel.name,
-            modelName: localModel.model_name,
-            providerName,
-            provider: localModel.provider,
-            providerKey: getProviderInstanceId(localModel)
-              || `${localModel.provider}:${providerName}:${localModel.base_url ?? ''}`,
-            contextWindow: localModel.context_window ?? model.contextWindow,
-            maxOutputTokens: localModel.max_tokens,
-          };
+          return toFreehandModelInfo(localModel, model.contextWindow);
         }
-        // Fallback before local config loads (also handles older Rust binaries that
-        // put channel name in `model.name` and "<proto> / <model_name>" in `model.description`).
-        const slashIndex = model.description?.lastIndexOf(' / ') ?? -1;
-        const parsedModelName = slashIndex >= 0 ? model.description!.slice(slashIndex + 3).trim() : '';
-        const rawName = (stripEffort ? stripAcpModelEffortSuffix(model.name) : model.name).trim();
-        const explicitProvider = getAcpModelProviderName(model);
-        const isWireProtocolLabel = explicitProvider === 'Chat Completions'
-          || explicitProvider === 'OpenAI Responses'
-          || explicitProvider === 'Anthropic';
-        const modelName = parsedModelName || rawName;
-        const providerName = (!isWireProtocolLabel && explicitProvider)
-          || (parsedModelName && rawName && rawName !== parsedModelName ? rawName : undefined)
-          || explicitProvider
-          || (acpEngineDisplayName || acpClientId || 'External');
-        return {
-          id: model.id,
-          configName: model.name,
-          modelName,
-          providerName,
-          provider: 'acp',
-          contextWindow: model.contextWindow,
-        };
+        return parseFreehandSnapshotModel(model, stripEffort, fallbackProvider);
       }
       const displayName = stripEffort ? stripAcpModelEffortSuffix(model.name) : model.name;
       const providerName = getAcpModelProviderName(model)
-        ?? (acpEngineDisplayName || acpClientId || 'External');
+        ?? fallbackProvider;
       return {
         id: model.id,
         configName: displayName,
@@ -956,7 +1038,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         contextWindow: model.contextWindow,
       };
     });
-  }, [acpClientId, acpEngineDisplayName, acpGroupedCatalog, acpOptions, allModels, isAcpSession]);
+  }, [acpClientId, acpEngineDisplayName, acpGroupedCatalog, acpOptions, allModels, configLoadState, isAcpSession, isLocalFreehand, isRemoteAcpWorkspace]);
 
   const acpCurrentModel = useMemo((): ModelInfo | null => {
     const modelId = acpActiveModelId;
@@ -964,20 +1046,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const exactMatch = acpAvailableModels.find(model => model.id === modelId);
     if (exactMatch) return exactMatch;
     if (acpClientId === 'freehand') {
-      const localModel = allModels.find(m => m.id === modelId);
+      const localModel = !isRemoteAcpWorkspace
+        ? allModels.find(m => m.id === modelId)
+        : undefined;
       if (localModel) {
-        const providerName = getProviderDisplayName(localModel);
-        return {
-          id: modelId,
-          configName: localModel.name,
-          modelName: localModel.model_name,
-          providerName,
-          provider: localModel.provider,
-          providerKey: getProviderInstanceId(localModel)
-            || `${localModel.provider}:${providerName}:${localModel.base_url ?? ''}`,
-          contextWindow: localModel.context_window,
-          maxOutputTokens: localModel.max_tokens,
-        };
+        return toFreehandModelInfo(localModel);
+      }
+      const snapshotModel = acpOptions?.availableModels.find(model => model.id === modelId);
+      if (snapshotModel) {
+        const stripEffort = resolveAcpReasoningState(acpOptions?.configOptions ?? []) !== null;
+        return parseFreehandSnapshotModel(
+          snapshotModel,
+          stripEffort,
+          acpEngineDisplayName || acpClientId || 'External',
+        );
       }
     }
     const groupedMatch = acpGroupedCatalog?.findGroupByModelId(modelId);
@@ -1001,7 +1083,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       providerName: acpEngineDisplayName || acpClientId || 'External',
       provider: 'acp',
     };
-  }, [acpActiveModelId, acpAvailableModels, acpClientId, acpEngineDisplayName, acpGroupedCatalog, allModels, isAcpSession]);
+  }, [acpActiveModelId, acpAvailableModels, acpClientId, acpEngineDisplayName, acpGroupedCatalog, acpOptions, allModels, isAcpSession, isRemoteAcpWorkspace]);
 
   const externalAvailableModels = useMemo((): ModelInfo[] => {
     if (!externalSelection) return [];
@@ -1101,11 +1183,15 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const targetModelId = acpActiveModelId;
     if (!targetModelId) return null;
     const rawModel = acpOptions.availableModels.find(model => model.id === targetModelId);
+    const supportedEfforts = rawModel?.supportedReasoningEfforts
+      ?? (isLocalFreehand
+        ? resolveFreehandSupportedReasoningEfforts(allModels.find(model => model.id === targetModelId))
+        : undefined);
     return resolveAcpModelSupportedEffortsReasoningState(
-      rawModel?.supportedReasoningEfforts,
+      supportedEfforts,
       sessionReasoningPreset,
     );
-  }, [acpActiveModelId, acpConfigReasoning, acpOptions, acpVariantReasoning, isAcpSession, sessionReasoningPreset]);
+  }, [acpActiveModelId, acpConfigReasoning, acpOptions, acpVariantReasoning, allModels, isAcpSession, isLocalFreehand, sessionReasoningPreset]);
   const acpReasoning = acpVariantReasoning ?? acpConfigReasoning ?? acpModelSupportedEffortsReasoning;
   const acpMode = useMemo(
     () => resolveAcpModeState(acpOptions?.configOptions ?? []),
@@ -1739,8 +1825,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (isAcpDraft) {
           store.updateSessionModelName(sessionId, modelId);
           const nextRawModel = acpOptionsRef.current?.availableModels.find(model => model.id === modelId);
+          const nextSupportedEfforts = nextRawModel?.supportedReasoningEfforts
+            ?? (isLocalFreehand
+              ? resolveFreehandSupportedReasoningEfforts(allModels.find(model => model.id === modelId))
+              : undefined);
           const nextEffortState = resolveAcpModelSupportedEffortsReasoningState(
-            nextRawModel?.supportedReasoningEfforts,
+            nextSupportedEfforts,
             previousReasoningPreset,
           );
           if (previousReasoningPreset && (!nextEffortState || !nextEffortState.supportedEfforts.includes(previousReasoningPreset.toLowerCase()))) {
@@ -1761,7 +1851,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         });
         selectionScope.assertCurrent('select ACP model');
         setAcpOptions(options);
-        syncAcpContextUsageToStore(sessionId, options);
+        syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
         store.updateSessionModelName(sessionId, options.currentModelId ?? (isManagedAcp ? undefined : modelId));
         log.info('ACP session model updated', { sessionId, acpClientId, modelId: options.currentModelId });
         return true;
@@ -1881,6 +1971,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     externalSelection,
     isAcpDraft,
     isAcpSession,
+    isLocalFreehand,
     isManagedAcp,
     loading,
     modelSelectionScopeKey,
@@ -2082,7 +2173,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         value,
       });
       setAcpOptions(options);
-      syncAcpContextUsageToStore(sessionId, options);
+      syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP Fast mode updated', { sessionId, acpClientId, enabled });
     } catch (error) {
       log.error('Failed to update ACP Fast mode', error);
@@ -2097,6 +2188,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     acpClientId,
     acpFastMode,
     disabled,
+    isLocalFreehand,
     loading,
     reasoningLoading,
     sessionId,
@@ -2130,7 +2222,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         value: { type: 'select', value: presetId },
       });
       setAcpOptions(options);
-      syncAcpContextUsageToStore(sessionId, options);
+      syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP reasoning level updated', { sessionId, acpClientId, presetId });
       return true;
     } catch (error) {
@@ -2152,6 +2244,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     disabled,
     handleSelectModel,
     isAcpDraft,
+    isLocalFreehand,
     loading,
     reasoningLoading,
     sessionId,
@@ -2333,7 +2426,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         value: { type: 'select', value },
       });
       setAcpOptions(options);
-      syncAcpContextUsageToStore(sessionId, options);
+      syncAcpContextUsageToStore(sessionId, options, isLocalFreehand ? allModelsRef.current : undefined);
       log.info('ACP session mode updated', { sessionId, acpClientId, value });
     } catch (error) {
       log.error('Failed to update ACP session mode', error);
@@ -2348,6 +2441,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     activeSession?.workspacePath,
     acpClientId,
     acpMode,
+    isLocalFreehand,
     loading,
     sessionId,
     t,

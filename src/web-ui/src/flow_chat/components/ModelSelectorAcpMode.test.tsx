@@ -1094,4 +1094,232 @@ describe('ModelSelector ACP mode picker', () => {
     expect(optionNames).toEqual(['gpt-5.4', 'glm-5', 'deepseek-r1']);
   });
 
+  it('shows newly added ai.models in an existing Freehand session with a stale saved model list and switches to them', async () => {
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'workspace-1',
+      workspacePath: '/tmp/project',
+      config: { agentType: 'acp:freehand' },
+    });
+    const baseSelections = {
+      mode: { kind: 'model', model_ref: 'primary' },
+      subagents: {
+        default: { kind: 'inherit' },
+        fork: { kind: 'inherit' },
+        builtin: {},
+      },
+    };
+    vi.mocked(configManager.getConfigs).mockResolvedValue({
+      'ai.models': [
+        {
+          id: 'mdl_old_1',
+          name: 'Acme',
+          model_name: 'gpt-6.2-astra',
+          provider: 'responses',
+          base_url: 'https://acme.example.com/v1',
+          enabled: true,
+          context_window: 200_000,
+        },
+        {
+          id: 'mdl_new_2',
+          name: 'AnthropicProxy',
+          model_name: 'claude-sonnet-4-6',
+          provider: 'anthropic',
+          base_url: 'https://anthropic.example.com/v1',
+          enabled: true,
+          context_window: 400_000,
+        },
+        {
+          id: 'mdl_disabled_3',
+          name: 'DisabledProvider',
+          model_name: 'disabled-model',
+          provider: 'openai',
+          base_url: 'https://disabled.example.com/v1',
+          enabled: false,
+          context_window: 128_000,
+        },
+      ],
+      'ai.default_models': {},
+      'ai.agent_model_selections': baseSelections,
+    } as never);
+    // Persisted snapshot from an older conversation only knows about mdl_old_1.
+    const staleSnapshot = {
+      agentDisconnected: true,
+      currentModelId: 'mdl_old_1',
+      availableModels: [
+        { id: 'mdl_old_1', name: 'gpt-6.2-astra', providerName: 'Acme', description: 'Acme / gpt-6.2-astra' },
+      ],
+      configOptions: [reasoningOption],
+    };
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue(staleSnapshot as never);
+    vi.mocked(ACPClientAPI.setSessionModel).mockResolvedValue({
+      currentModelId: 'mdl_new_2',
+      // Simulate an already-live session returning its older availableModels snapshot.
+      availableModels: staleSnapshot.availableModels,
+      configOptions: [reasoningOption],
+    } as never);
+
+    await act(async () => {
+      root.render(<ModelSelector currentMode="acp:freehand" sessionId="acp-session" reasoningTriggerPresentation="label" />);
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    await click('chat-model-selector-btn');
+    await click('chat-model-selector-settings-model');
+
+    const optionNames = Array.from(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]'))
+      .map(node => node.getAttribute('data-model-name'));
+    expect(optionNames).toEqual(['gpt-6.2-astra', 'claude-sonnet-4-6']);
+
+    const newModelOption = document.body.querySelector<HTMLButtonElement>('[data-model-id="mdl_new_2"]')!;
+    await act(async () => {
+      newModelOption.click();
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(ACPClientAPI.setSessionModel).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'acp-session',
+      clientId: 'freehand',
+      modelId: 'mdl_new_2',
+    }));
+    expect(flowChatStoreMocks.store.updateSessionMaxContextTokens).toHaveBeenCalledWith('acp-session', 400_000);
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="chat-model-selector-btn"]')!;
+    expect(trigger.textContent).toContain('claude-sonnet-4-6');
+  });
+
+  it('updates an open Freehand conversation automatically when ai.models changes in config', async () => {
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'workspace-1',
+      workspacePath: '/tmp/project',
+      config: { agentType: 'acp:freehand' },
+    });
+    const configListeners = new Set<(path?: string) => void>();
+    vi.mocked(configManager.onConfigChange).mockImplementation((listener) => {
+      configListeners.add(listener);
+      return () => { configListeners.delete(listener); };
+    });
+    const baseSelections = {
+      mode: { kind: 'model', model_ref: 'primary' },
+      subagents: {
+        default: { kind: 'inherit' },
+        fork: { kind: 'inherit' },
+        builtin: {},
+      },
+    };
+    let configuredModels = [
+      {
+        id: 'mdl_old_1',
+        name: 'Acme',
+        model_name: 'gpt-6.2-astra',
+        provider: 'responses',
+        base_url: 'https://acme.example.com/v1',
+        enabled: true,
+        context_window: 200_000,
+      },
+    ];
+    vi.mocked(configManager.getConfigs).mockImplementation(async () => ({
+      'ai.models': configuredModels,
+      'ai.default_models': {},
+      'ai.agent_model_selections': baseSelections,
+    }) as never);
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue({
+      currentModelId: 'mdl_old_1',
+      availableModels: [
+        { id: 'mdl_old_1', name: 'gpt-6.2-astra', providerName: 'Acme', description: 'Acme / gpt-6.2-astra' },
+      ],
+      configOptions: [reasoningOption],
+    } as never);
+
+    await act(async () => {
+      root.render(<ModelSelector currentMode="acp:freehand" sessionId="acp-session" reasoningTriggerPresentation="label" />);
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    // User adds a new model and disables the old one in Settings while the conversation stays open.
+    configuredModels = [
+      {
+        ...configuredModels[0],
+        enabled: false,
+      },
+      {
+        id: 'mdl_added_live',
+        name: 'FreshProvider',
+        model_name: 'gemini-3-pro',
+        provider: 'gemini',
+        base_url: 'https://fresh.example.com/v1',
+        enabled: true,
+        context_window: 1_000_000,
+      },
+    ];
+    await act(async () => {
+      configListeners.forEach(listener => listener('ai.models'));
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    // Disabled active model still keeps its readable name on the trigger.
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="chat-model-selector-btn"]')!;
+    expect(trigger.textContent).toContain('gpt-6.2-astra');
+
+    await click('chat-model-selector-btn');
+    await click('chat-model-selector-settings-model');
+
+    const optionNames = Array.from(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]'))
+      .map(node => node.getAttribute('data-model-name'));
+    expect(optionNames).toEqual(['gemini-3-pro']);
+  });
+
+  it('keeps remote SSH Freehand sessions isolated from local ai.models', async () => {
+    flowChatStoreMocks.sessions.set('acp-session', {
+      workspaceId: 'workspace-remote',
+      workspacePath: '/srv/project',
+      remoteConnectionId: 'ssh-conn-1',
+      remoteSshHost: 'remote.example.internal',
+      config: { agentType: 'acp:freehand' },
+    });
+    vi.mocked(configManager.getConfigs).mockResolvedValue({
+      'ai.models': [
+        {
+          id: 'mdl_local_only',
+          name: 'LocalProvider',
+          model_name: 'local-only-model',
+          provider: 'openai',
+          base_url: 'https://local.example.com/v1',
+          enabled: true,
+        },
+      ],
+      'ai.default_models': {},
+      'ai.agent_model_selections': {
+        mode: { kind: 'model', model_ref: 'primary' },
+        subagents: {
+          default: { kind: 'inherit' },
+          fork: { kind: 'inherit' },
+          builtin: {},
+        },
+      },
+    } as never);
+    vi.mocked(ACPClientAPI.getSessionOptions).mockResolvedValue({
+      currentModelId: 'remote-env-model',
+      availableModels: [
+        { id: 'remote-env-model', name: 'remote-env-model', providerName: 'OpenAI Responses' },
+      ],
+      configOptions: [reasoningOption],
+    } as never);
+
+    await act(async () => {
+      root.render(<ModelSelector currentMode="acp:freehand" sessionId="acp-session" reasoningTriggerPresentation="label" />);
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    await click('chat-model-selector-btn');
+    await click('chat-model-selector-settings-model');
+
+    const optionNames = Array.from(document.body.querySelectorAll('[data-testid="chat-model-selector-option"]'))
+      .map(node => node.getAttribute('data-model-name'));
+    expect(optionNames).toEqual(['remote-env-model']);
+  });
+
 });
