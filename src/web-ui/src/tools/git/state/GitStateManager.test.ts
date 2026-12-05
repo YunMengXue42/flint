@@ -192,6 +192,78 @@ describe('GitStateManager refresh performance guards', () => {
     expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(1);
   });
 
+  it('polls local assistant workspaces conservatively at 30s while allowing immediate manual refresh', async () => {
+    workspaceCatalog.set('workspace-1', { workspaceKind: 'assistant' });
+    manager.registerPolling(repositoryPath);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(gitApiMocks.isGitRepository).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(101);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(1);
+
+    const manual = manager.refresh(repositoryPath, { layers: ['basic'], force: true, reason: 'manual' });
+    await vi.advanceTimersByTimeAsync(100);
+    await manual;
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(28_000);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(3);
+  });
+
+  it('adaptively backs off unchanged local polls up to 16s and resets to 2s on changes or activity', async () => {
+    // Prime initial state so background polls observe unchanged state from the start.
+    const prime = manager.refresh(repositoryPath, { layers: ['basic'], force: true, reason: 'mount' });
+    await vi.advanceTimersByTimeAsync(100);
+    await prime;
+    gitApiMocks.getRepositoryBasic.mockClear();
+
+    manager.registerPolling(repositoryPath);
+
+    // Poll 1 fires at 2s tick + 100ms debounce (unchanged -> next delay 4s)
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(1);
+
+    // Still backed off at +4s (nextAttemptAt is 4s after Poll 1 completed)
+    await vi.advanceTimersByTimeAsync(3_900);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(1);
+
+    // Poll 2 fires on the next 2s grid tick after 4s elapsed (next delay 8s)
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(2);
+
+    // Still idle before 8s elapses
+    await vi.advanceTimersByTimeAsync(7_800);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(2);
+
+    // Poll 3 fires after 8s elapsed (next delay 16s)
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(3);
+
+    // Still idle before 16s elapses
+    await vi.advanceTimersByTimeAsync(15_800);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(3);
+
+    // Poll 4 fires after 16s elapsed and observes an external branch change -> resets cadence to 2s
+    gitApiMocks.getRepositoryBasic.mockResolvedValueOnce({
+      path: repositoryPath.repositoryPath,
+      name: 'OpenBitFun',
+      current_branch: 'feat/new',
+      is_bare: false,
+      has_changes: false,
+      remotes: [],
+    });
+    await vi.advanceTimersByTimeAsync(2_200);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(4);
+    expect(manager.getState(repositoryPath)?.currentBranch).toBe('feat/new');
+
+    // Next poll returns to crisp 2s cadence (well below the 16s idle cap)
+    await vi.advanceTimersByTimeAsync(4_200);
+    expect(gitApiMocks.getRepositoryBasic).toHaveBeenCalledTimes(5);
+  });
+
   it('polls active SSH workspaces slowly and never broadcasts unchanged results', async () => {
     workspaceCatalog.set('workspace-1', { workspaceKind: 'remote', connectionId: 'ssh-a' });
     workspaceCatalog.set('workspace-2', { workspaceKind: 'remote', connectionId: 'ssh-b' });

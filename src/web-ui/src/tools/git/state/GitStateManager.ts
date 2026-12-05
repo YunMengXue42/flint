@@ -22,7 +22,7 @@ import { gitEventService } from '../services/GitEventService';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import { isPeerDeviceModeActive } from '@/infrastructure/peer-device/peerModeFlag';
 import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
-import { isRemoteWorkspace } from '@/shared/types/global-state';
+import { isRemoteWorkspace, WorkspaceKind } from '@/shared/types/global-state';
 import {
   GitState,
   GitStateLayer,
@@ -59,11 +59,14 @@ interface SubscriberEntry {
  * so they use a slower cadence and never overlap on the same connection.
  */
 const POLL_INTERVAL_MS = 2000;
+const MAX_IDLE_POLL_INTERVAL_MS = 16_000;
+const ASSISTANT_POLL_INTERVAL_MS = 30_000;
 const REMOTE_POLL_INTERVAL_MS = 30_000;
 const MAX_POLL_BACKOFF_MS = 300_000;
 
 interface PollSchedule {
   failures: number;
+  unchangedPolls: number;
   nextAttemptAt: number;
 }
 
@@ -159,17 +162,27 @@ export class GitStateManager {
   /** Active consumers opt into IO separately from observing cached state. */
   registerPolling(scope: GitWorkspaceScope): () => void {
     const key = this.normalizePath(scope);
-    this.pollingCounts.set(key, (this.pollingCounts.get(key) ?? 0) + 1);
-    if (!this.pollSchedules.has(key)) {
+    const prevCount = this.pollingCounts.get(key) ?? 0;
+    const { intervalMs } = this.pollPolicy(scope);
+    this.pollingCounts.set(key, prevCount + 1);
+    const existingSchedule = this.pollSchedules.get(key);
+    if (!existingSchedule) {
       this.pollSchedules.set(key, {
         failures: 0,
-        nextAttemptAt: Date.now() + this.pollPolicy(scope).intervalMs,
+        unchangedPolls: 0,
+        nextAttemptAt: Date.now() + intervalMs,
+      });
+    } else if (prevCount === 0 && existingSchedule.failures === 0 && existingSchedule.unchangedPolls > 0) {
+      this.pollSchedules.set(key, {
+        failures: 0,
+        unchangedPolls: 0,
+        nextAttemptAt: Math.min(existingSchedule.nextAttemptAt, Date.now() + intervalMs),
       });
     }
     // An activation refresh must not be swallowed by the basic layer's Infinity
     // TTL. Keep a recent read reusable when several consumers mount together.
     const lastRead = this.states.get(key)?.lastRefreshTime.basic ?? 0;
-    if (Date.now() - lastRead >= this.pollPolicy(scope).intervalMs) {
+    if (Date.now() - lastRead >= intervalMs) {
       this.invalidateCache(scope, ['basic']);
     }
     this.ensurePollingStarted();
@@ -202,17 +215,34 @@ export class GitStateManager {
         connectionId: workspace?.connectionId ?? scope.workspaceId,
       };
     }
+    if (workspace.workspaceKind === WorkspaceKind.Assistant) {
+      // Assistant home directories are not active code repos and may host large
+      // .git histories; use a conservative cadence and rely on focus/op refreshes.
+      return { intervalMs: ASSISTANT_POLL_INTERVAL_MS };
+    }
     return { intervalMs: POLL_INTERVAL_MS };
   }
 
-  private scheduleNextPoll(key: string, failed: boolean): void {
-    const failures = failed ? Math.min((this.pollSchedules.get(key)?.failures ?? 0) + 1, 8) : 0;
+  private scheduleNextPoll(key: string, failed: boolean, idleUnchanged = false): void {
+    const prev = this.pollSchedules.get(key);
+    const baseIntervalMs = this.pollPolicy(this.scopeForKey(key)).intervalMs;
+    if (failed) {
+      const failures = Math.min((prev?.failures ?? 0) + 1, 8);
+      this.pollSchedules.set(key, {
+        failures,
+        unchangedPolls: 0,
+        nextAttemptAt: Date.now() + Math.min(baseIntervalMs * 2 ** failures, MAX_POLL_BACKOFF_MS),
+      });
+      return;
+    }
+
+    const unchangedPolls = idleUnchanged ? Math.min((prev?.unchangedPolls ?? 0) + 1, 3) : 0;
+    const idleCapMs = Math.max(baseIntervalMs, MAX_IDLE_POLL_INTERVAL_MS);
+    const delayMs = Math.min(baseIntervalMs * 2 ** unchangedPolls, idleCapMs);
     this.pollSchedules.set(key, {
-      failures,
-      nextAttemptAt: Date.now() + Math.min(
-        this.pollPolicy(this.scopeForKey(key)).intervalMs * 2 ** failures,
-        MAX_POLL_BACKOFF_MS,
-      ),
+      failures: 0,
+      unchangedPolls,
+      nextAttemptAt: Date.now() + delayMs,
     });
   }
 
@@ -581,11 +611,16 @@ export class GitStateManager {
           refreshingLayers: new Set(),
           ...(probedTrust ? { repositoryTrustRequired: false, error: null } : {}),
         });
-        if (probedTrust) this.scheduleNextPoll(repositoryPath, false);
-
 
         const finalState = this.getState(this.scopeForKey(repositoryPath))!;
         const comparison = compareStates(prevState, finalState);
+        if (probedTrust) {
+          const idleUnchanged =
+            reason === 'interval' &&
+            !comparison.hasChanges &&
+            prevState.error === finalState.error;
+          this.scheduleNextPoll(repositoryPath, false, idleUnchanged);
+        }
         if (comparison.hasChanges) {
           this.notifySubscribers(repositoryPath, finalState, prevState, comparison.changedLayers);
           this.emitStateChanged(repositoryPath, finalState, comparison.changedLayers, reason);
