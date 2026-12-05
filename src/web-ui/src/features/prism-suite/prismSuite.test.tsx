@@ -335,6 +335,93 @@ describe('Prism Optical Suite gating & widgets', () => {
     host.remove();
   });
 
+  it('PrismWorkbenchEnhancer skips full-pane rescans on streaming text mutations and incrementally enhances new code blocks and turns', async () => {
+    setRootTheme('flint-prism-warm', 'dark');
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+
+    const host = document.createElement('div');
+    const turn1 = document.createElement('div');
+    turn1.setAttribute('data-openbitfun-component', 'user-message');
+    turn1.textContent = 'First prompt';
+
+    const existingPre = document.createElement('pre');
+    existingPre.textContent = Array.from({ length: 52 }, (_, i) => `const a${i} = ${i};`).join('\n');
+
+    const streamArea = document.createElement('div');
+    const enhancerMount = document.createElement('div');
+    host.append(turn1, existingPre, streamArea, enhancerMount);
+    document.body.appendChild(host);
+
+    const paneRef = { current: host } as React.RefObject<HTMLElement>;
+    const root = createRoot(enhancerMount);
+
+    try {
+      await act(async () => {
+        root.render(<PrismWorkbenchEnhancer paneRef={paneRef} active />);
+      });
+
+      expect(existingPre.dataset.prismCodeEnhanced).toBe('true');
+      expect(existingPre.dataset.prismCodeLines).toBe('52');
+      expect(enhancerMount.textContent).toContain('1');
+
+      const qsaSpy = vi.spyOn(host, 'querySelectorAll');
+
+      // Streaming assistant paragraphs/spans must not trigger any full-pane querySelectorAll rescan.
+      await act(async () => {
+        for (let i = 0; i < 10; i += 1) {
+          const p = document.createElement('p');
+          p.textContent = `Streaming chunk ${i}`;
+          streamArea.appendChild(p);
+        }
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(qsaSpy).not.toHaveBeenCalled();
+
+      // Appending a new long <pre> enhances only the candidate without scanning all turns.
+      const streamedPre = document.createElement('pre');
+      streamedPre.textContent = Array.from({ length: 10 }, (_, i) => `short ${i}`).join('\n');
+      await act(async () => {
+        streamArea.appendChild(streamedPre);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(700);
+      });
+      expect(streamedPre.dataset.prismCodeEnhanced).toBeUndefined();
+
+      // Streaming more lines into that <pre> past the 48-line threshold enhances it incrementally.
+      await act(async () => {
+        const tail = document.createElement('span');
+        tail.textContent = '\n' + Array.from({ length: 45 }, (_, i) => `more ${i}`).join('\n');
+        streamedPre.appendChild(tail);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(700);
+      });
+      expect(streamedPre.dataset.prismCodeEnhanced).toBe('true');
+      expect(streamedPre.querySelector('[data-prism-injected="true"]')).not.toBeNull();
+      expect(qsaSpy).not.toHaveBeenCalled();
+
+      // Appending a new user-message updates the outline count.
+      await act(async () => {
+        const turn2 = document.createElement('div');
+        turn2.setAttribute('data-openbitfun-component', 'user-message');
+        turn2.textContent = 'Second prompt';
+        host.insertBefore(turn2, enhancerMount);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(700);
+      });
+      expect(enhancerMount.textContent).toContain('2');
+
+      qsaSpy.mockRestore();
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+      host.remove();
+    }
+  });
+
   it('PrismRippleBackdrop does not schedule an idle polling interval when active', async () => {
     setRootTheme('flint-prism-crystal', 'light');
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

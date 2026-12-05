@@ -49,6 +49,8 @@ function countPreLines(pre: HTMLElement): number {
   return lines;
 }
 
+const UNENHANCED_PRE_SELECTOR = 'pre:not([data-prism-code-enhanced="true"])';
+
 function isIgnoredMutationTarget(node: Node | null): boolean {
   const el = node instanceof HTMLElement ? node : node?.parentElement ?? null;
   if (!el) return true;
@@ -59,17 +61,77 @@ function isIgnoredMutationTarget(node: Node | null): boolean {
   );
 }
 
-function hasRelevantElementMutation(records: MutationRecord[]): boolean {
-  for (const record of records) {
-    if (isIgnoredMutationTarget(record.target)) continue;
-    for (let i = 0; i < record.addedNodes.length; i += 1) {
-      if (record.addedNodes[i].nodeType === Node.ELEMENT_NODE) return true;
+function nodeAffectsUserTurns(node: Node): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  return node.matches(USER_TURN_SELECTOR) || Boolean(node.querySelector(USER_TURN_SELECTOR));
+}
+
+function collectCandidatePresFromNode(node: Node, out: Set<HTMLElement>): void {
+  if (!(node instanceof HTMLElement)) return;
+  if (node.tagName === 'PRE') {
+    if (node.dataset.prismCodeEnhanced !== 'true' && !node.closest('.prism-workbench-outline')) {
+      out.add(node);
     }
-    for (let i = 0; i < record.removedNodes.length; i += 1) {
-      if (record.removedNodes[i].nodeType === Node.ELEMENT_NODE) return true;
+    return;
+  }
+  const nested = node.querySelectorAll<HTMLElement>(UNENHANCED_PRE_SELECTOR);
+  for (let i = 0; i < nested.length; i += 1) {
+    const pre = nested[i];
+    if (!pre.closest('.prism-workbench-outline')) {
+      out.add(pre);
     }
   }
-  return false;
+}
+
+function classifyMutations(
+  records: MutationRecord[],
+  pendingPres: Set<HTMLElement>,
+): { turnsDirty: boolean; hasWork: boolean } {
+  let turnsDirty = false;
+  const initialPreCount = pendingPres.size;
+
+  for (const record of records) {
+    if (isIgnoredMutationTarget(record.target)) continue;
+
+    const targetEl = record.target instanceof HTMLElement
+      ? record.target
+      : record.target.parentElement;
+
+    if (targetEl) {
+      const enclosingPre = targetEl.closest<HTMLElement>(UNENHANCED_PRE_SELECTOR);
+      if (enclosingPre && !enclosingPre.closest('.prism-workbench-outline')) {
+        pendingPres.add(enclosingPre);
+      }
+      if (!turnsDirty && targetEl.closest(USER_TURN_SELECTOR)) {
+        turnsDirty = true;
+      }
+    }
+
+    for (let i = 0; i < record.addedNodes.length; i += 1) {
+      const added = record.addedNodes[i];
+      if (added.nodeType !== Node.ELEMENT_NODE) continue;
+      collectCandidatePresFromNode(added, pendingPres);
+      if (!turnsDirty && nodeAffectsUserTurns(added)) {
+        turnsDirty = true;
+      }
+    }
+
+    if (!turnsDirty) {
+      for (let i = 0; i < record.removedNodes.length; i += 1) {
+        const removed = record.removedNodes[i];
+        if (removed.nodeType !== Node.ELEMENT_NODE) continue;
+        if (nodeAffectsUserTurns(removed)) {
+          turnsDirty = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    turnsDirty,
+    hasWork: turnsDirty || pendingPres.size > initialPreCount,
+  };
 }
 
 function turnsEqual(prev: OutlineTurn[], next: OutlineTurn[]): boolean {
@@ -108,10 +170,14 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
   const collectTurns = useCallback((): OutlineTurn[] => {
     const pane = paneRef.current;
     if (!pane) return [];
-    const nodes = Array.from(pane.querySelectorAll<HTMLElement>(USER_TURN_SELECTOR));
+    const nodes = pane.querySelectorAll<HTMLElement>(USER_TURN_SELECTOR);
     const unique: HTMLElement[] = [];
-    for (const node of nodes) {
-      if (unique.some(existing => existing.contains(node) || node.contains(existing))) continue;
+    // querySelectorAll returns elements in document preorder, so any nested
+    // match is always a descendant of the most recently kept ancestor.
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      const last = unique[unique.length - 1];
+      if (last && last.contains(node)) continue;
       unique.push(node);
     }
     return unique
@@ -128,17 +194,18 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
   }, [paneRef]);
 
   // Enhance long code blocks (>= 48 lines) with a clean fold/expand pill and sticky header.
-  const enhanceLongCodeBlocks = useCallback(() => {
+  const enhanceLongCodeBlocks = useCallback((candidates?: Iterable<HTMLElement>) => {
     const pane = paneRef.current;
     if (!pane) return;
-    const pres = Array.from(pane.querySelectorAll<HTMLElement>('pre'));
+    const pres = candidates ?? pane.querySelectorAll<HTMLElement>(UNENHANCED_PRE_SELECTOR);
     for (const pre of pres) {
+      if (!pre.isConnected || pre.dataset.prismCodeEnhanced === 'true') continue;
       if (pre.closest('.prism-workbench-outline')) continue;
       const lines = countPreLines(pre);
       if (lines < MIN_CODE_FOLD_LINES) continue;
-      if (pre.dataset.prismCodeEnhanced === 'true') continue;
 
       pre.dataset.prismCodeEnhanced = 'true';
+      pre.dataset.prismCodeLines = String(lines);
       pre.classList.add('prism-ch15-long-pre');
 
       const bar = document.createElement('div');
@@ -172,6 +239,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
     pane.querySelectorAll('[data-prism-injected="true"]').forEach(el => el.remove());
     pane.querySelectorAll<HTMLElement>('[data-prism-code-enhanced="true"]').forEach(pre => {
       delete pre.dataset.prismCodeEnhanced;
+      delete pre.dataset.prismCodeLines;
       pre.classList.remove('prism-ch15-long-pre', 'is-prism-folded');
     });
   }, [paneRef]);
@@ -229,7 +297,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
     pane.querySelectorAll<HTMLElement>('.prism-ch15-long-pre:not(.is-prism-folded)').forEach(pre => {
       pre.classList.add('is-prism-folded');
       const btn = pre.querySelector<HTMLButtonElement>('.prism-ch15-code-bar__btn');
-      const lines = countPreLines(pre);
+      const lines = Number(pre.dataset.prismCodeLines) || countPreLines(pre);
       if (btn) btn.textContent = `展开 (${lines} 行)`;
       foldedCount += 1;
     });
@@ -253,21 +321,38 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
     if (!pane) return undefined;
 
     let timer: number | null = null;
-    const sync = () => {
-      enhanceLongCodeBlocks();
-      const nextTurns = collectTurns();
-      setTurns(prev => (turnsEqual(prev, nextTurns) ? prev : nextTurns));
+    let pendingTurnsDirty = false;
+    const pendingPres = new Set<HTMLElement>();
+
+    const flushPending = () => {
+      if (pendingPres.size > 0) {
+        const batch = Array.from(pendingPres);
+        pendingPres.clear();
+        enhanceLongCodeBlocks(batch);
+      }
+      if (pendingTurnsDirty) {
+        pendingTurnsDirty = false;
+        const nextTurns = collectTurns();
+        setTurns(prev => (turnsEqual(prev, nextTurns) ? prev : nextTurns));
+      }
     };
+
     const scheduleSync = (records: MutationRecord[]) => {
-      if (!hasRelevantElementMutation(records)) return;
+      const { turnsDirty, hasWork } = classifyMutations(records, pendingPres);
+      if (turnsDirty) pendingTurnsDirty = true;
+      if (!hasWork) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        sync();
+        flushPending();
       }, 600);
     };
 
-    sync();
+    // Initial full sync on activation.
+    enhanceLongCodeBlocks();
+    const initialTurns = collectTurns();
+    setTurns(prev => (turnsEqual(prev, initialTurns) ? prev : initialTurns));
+
     const observer = new MutationObserver(scheduleSync);
     observer.observe(pane, { childList: true, subtree: true });
 
@@ -288,6 +373,7 @@ export const PrismWorkbenchEnhancer: React.FC<PrismWorkbenchEnhancerProps> = ({
       observer.disconnect();
       window.removeEventListener('keydown', onKeyDown);
       if (timer !== null) window.clearTimeout(timer);
+      pendingPres.clear();
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
