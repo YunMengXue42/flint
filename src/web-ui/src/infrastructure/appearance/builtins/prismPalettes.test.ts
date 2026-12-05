@@ -28,6 +28,7 @@ import {
   resetPrismPreferences,
   setPrismAccentTone,
   setPrismAmbientAura,
+  setPrismReducedBlur,
   subscribePrismPreferences,
 } from '../flint/prismPreferences';
 
@@ -96,6 +97,7 @@ describe('Prism optical appearance suite', () => {
     expect(prismOpticsCss).toContain('@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)');
     expect(prismOpticsCss).toContain("[data-flint-prism-aura='on']");
     expect(prismOpticsCss).toContain("[data-flint-prism-aura='off']");
+    expect(prismOpticsCss).toContain("[data-flint-prism-reduced-blur='on']");
     for (const tone of ['cobalt', 'iris', 'amber', 'mono'] as const) {
       expect(prismOpticsCss).toContain(`[data-openbitfun-appearance-mode='dark'][data-flint-prism-accent='${tone}']`);
       expect(prismOpticsCss).toContain(`[data-openbitfun-appearance-mode='light'][data-flint-prism-accent='${tone}']`);
@@ -124,6 +126,7 @@ describe('Prism ambient aura and accent tone preferences', () => {
     window.localStorage.clear();
     document.documentElement.removeAttribute('data-flint-prism-aura');
     document.documentElement.removeAttribute('data-flint-prism-accent');
+    document.documentElement.removeAttribute('data-flint-prism-reduced-blur');
     resetPrismPreferences();
   });
 
@@ -137,9 +140,10 @@ describe('Prism ambient aura and accent tone preferences', () => {
     expect(getPrismPreferences()).toEqual(DEFAULT_PRISM_PREFERENCES);
     expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('on');
     expect(document.documentElement.getAttribute('data-flint-prism-accent')).toBe('follow');
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
   });
 
-  it('persists ambient aura and accent tone changes and notifies subscribers', () => {
+  it('persists ambient aura, accent tone, and reduced blur changes and notifies subscribers', () => {
     let calls = 0;
     const unsubscribe = subscribePrismPreferences(() => {
       calls += 1;
@@ -147,15 +151,35 @@ describe('Prism ambient aura and accent tone preferences', () => {
 
     setPrismAmbientAura(false);
     setPrismAccentTone('iris');
+    setPrismReducedBlur(true);
 
-    expect(calls).toBe(2);
-    expect(getPrismPreferences()).toMatchObject({ ambientAura: false, accentTone: 'iris' });
+    expect(calls).toBe(3);
+    expect(getPrismPreferences()).toMatchObject({ ambientAura: false, accentTone: 'iris', reducedBlur: true });
     expect(document.documentElement.getAttribute('data-flint-prism-aura')).toBe('off');
     expect(document.documentElement.getAttribute('data-flint-prism-accent')).toBe('iris');
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('on');
 
     const stored = JSON.parse(window.localStorage.getItem('flint.appearance.prism.prefs.v1') ?? '{}');
-    expect(stored).toMatchObject({ ambientAura: false, accentTone: 'iris' });
+    expect(stored).toMatchObject({ ambientAura: false, accentTone: 'iris', reducedBlur: true });
 
     unsubscribe();
+  });
+
+  it('defaults reducedBlur to false when reading legacy stored preferences', () => {
+    const legacyPayload = JSON.stringify({
+      ambientAura: false,
+      accentTone: 'amber',
+      mascot: false,
+    });
+    window.localStorage.setItem('flint.appearance.prism.prefs.v1', legacyPayload);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'flint.appearance.prism.prefs.v1' }));
+
+    expect(getPrismPreferences()).toMatchObject({
+      ambientAura: false,
+      accentTone: 'amber',
+      mascot: false,
+      reducedBlur: false,
+    });
+    expect(document.documentElement.getAttribute('data-flint-prism-reduced-blur')).toBe('off');
   });
 });

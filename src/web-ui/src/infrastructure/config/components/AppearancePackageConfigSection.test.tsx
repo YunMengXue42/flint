@@ -107,6 +107,7 @@ describe('AppearancePackageConfigSection', () => {
     expect(html).toContain('data-testid="appearance-prism-controls"');
     expect(html).toContain('data-prism-active="true"');
     expect(html).toContain('data-testid="prism-ambient-aura-toggle"');
+    expect(html).toContain('data-testid="prism-reduced-blur-toggle"');
     expect(html).toContain('data-accent-tone="follow"');
     expect(html).toContain('data-accent-tone="cobalt"');
     expect(html).toContain('data-accent-tone="iris"');

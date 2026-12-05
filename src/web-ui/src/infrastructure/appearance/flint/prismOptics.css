@@ -460,10 +460,16 @@
   }
 }
 
-:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
+:root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'],
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] [data-openbitfun-component='chat-composer'] [data-openbitfun-part='surface'] {
   background-color: var(--openbitfun-color-surface-raised);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] {
+  --flint-backdrop-chrome: none;
+  --flint-backdrop-floating: none;
 }
 
 :root[data-openbitfun-appearance^='flint-prism-'][data-contrast='high'] .openbitfun-workspace-body__scene-surface::after {

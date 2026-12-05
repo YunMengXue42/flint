@@ -262,3 +262,23 @@
     backdrop-filter: blur(18px) saturate(155%);
   }
 }
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .prism-workbench-outline__rail,
+  .prism-workbench-outline__popover,
+  .prism-ch15-code-bar {
+    background: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+:root[data-openbitfun-appearance^='flint-prism-'][data-flint-prism-reduced-blur='on'] {
+  .prism-workbench-outline__rail,
+  .prism-workbench-outline__popover,
+  .prism-ch15-code-bar {
+    background: var(--openbitfun-color-surface-raised);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

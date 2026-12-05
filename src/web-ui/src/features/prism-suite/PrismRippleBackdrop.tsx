@@ -2,6 +2,15 @@ import React, { useEffect, useRef } from 'react';
 import { usePrismSuite } from './usePrismSuite';
 import { loadRippleCore } from './vendorLoader';
 
+export const PRISM_RIPPLE_MIN_FRAME_INTERVAL_MS = 1000 / 60;
+export const PRISM_RIPPLE_REDUCED_BLUR_FRAME_INTERVAL_MS = 1000 / 30;
+
+export function resolvePrismRippleFrameIntervalMs(reducedBlur: boolean): number {
+  return reducedBlur
+    ? PRISM_RIPPLE_REDUCED_BLUR_FRAME_INTERVAL_MS
+    : PRISM_RIPPLE_MIN_FRAME_INTERVAL_MS;
+}
+
 export interface PrismRippleBackdropProps {
   /** Container element that owns sizing and receives pointer ripples. */
   hostRef: React.RefObject<HTMLElement>;
@@ -39,6 +48,8 @@ export const PrismRippleBackdrop: React.FC<PrismRippleBackdropProps> = ({
   const { isDarkMode, appearanceId, prefs } = usePrismSuite();
   const glowCanvasRef = useRef<HTMLCanvasElement>(null);
   const rippleCanvasRef = useRef<HTMLCanvasElement>(null);
+  const minFrameIntervalRef = useRef<number>(resolvePrismRippleFrameIntervalMs(prefs.reducedBlur));
+  minFrameIntervalRef.current = resolvePrismRippleFrameIntervalMs(prefs.reducedBlur);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -144,6 +155,14 @@ export const PrismRippleBackdrop: React.FC<PrismRippleBackdropProps> = ({
     const drawFrame = (now: number) => {
       rafId = 0;
       if (disposed || document.hidden || windowBlurred) return;
+
+      // Cap high-refresh-rate displays (e.g. 120Hz/200Hz/240Hz) so decorative canvas
+      // updates never burn unnecessary renderer/GPU frames between draw intervals.
+      const minFrameInterval = minFrameIntervalRef.current;
+      if (!reducedMotion && !forceOne && lastDraw > 0 && now >= lastDraw && now - lastDraw < minFrameInterval) {
+        schedule();
+        return;
+      }
 
       const dtMs = reducedMotion ? 0 : Math.min(50, Math.max(0, now - prevNow));
       prevNow = now;

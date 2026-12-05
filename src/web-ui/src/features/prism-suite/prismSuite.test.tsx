@@ -16,7 +16,13 @@ import { PrismPeriodicModelPicker } from './PrismPeriodicModelPicker';
 import { PrismMascotRig } from './PrismMascotRig';
 import { PrismHomeStudio } from './PrismHomeStudio';
 import { PrismWorkbenchEnhancer } from './PrismWorkbenchEnhancer';
-import { PrismRippleBackdrop } from './PrismRippleBackdrop';
+import {
+  PRISM_RIPPLE_MIN_FRAME_INTERVAL_MS,
+  PRISM_RIPPLE_REDUCED_BLUR_FRAME_INTERVAL_MS,
+  PrismRippleBackdrop,
+  resolvePrismRippleFrameIntervalMs,
+} from './PrismRippleBackdrop';
+import * as vendorLoader from './vendorLoader';
 
 function setRootTheme(id: string, mode: 'dark' | 'light' = 'dark'): void {
   document.documentElement.setAttribute('data-openbitfun-appearance', id);
@@ -349,6 +355,111 @@ describe('Prism Optical Suite gating & widgets', () => {
       root.unmount();
     });
     setIntervalSpy.mockRestore();
+    host.remove();
+  });
+
+  it('PrismRippleBackdrop caps high-refresh-rate draws to 60fps by default and 30fps in reduced-blur mode', async () => {
+    expect(resolvePrismRippleFrameIntervalMs(false)).toBeCloseTo(PRISM_RIPPLE_MIN_FRAME_INTERVAL_MS, 2);
+    expect(resolvePrismRippleFrameIntervalMs(true)).toBeCloseTo(PRISM_RIPPLE_REDUCED_BLUR_FRAME_INTERVAL_MS, 2);
+
+    setRootTheme('flint-prism-warm', 'dark');
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const glowDraw = vi.fn();
+    const fieldDraw = vi.fn();
+    const waveAdvance = vi.fn();
+    const loadSpy = vi.spyOn(vendorLoader, 'loadRippleCore').mockResolvedValue({
+      RIPPLE: { cellWidth: 14, cellHeight: 18 },
+      createWaveField: () => ({
+        advance: waveAdvance,
+        active: () => true,
+        skimmer: vi.fn(),
+        disturb: vi.fn(),
+      }),
+      createGlyphField: () => ({
+        mode: '2d',
+        draw: fieldDraw,
+        busy: () => true,
+        invalidate: vi.fn(),
+        resize: vi.fn(),
+        dispose: vi.fn(),
+      }),
+      mountBrandHorizonGlow: () => ({
+        mode: '2d',
+        draw: glowDraw,
+        clear: vi.fn(),
+        invalidate: vi.fn(),
+        resize: vi.fn(),
+        dispose: vi.fn(),
+      }),
+    });
+
+    const rafQueue: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafQueue.push(cb);
+      return nextRafId++;
+    });
+    const cafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+
+    const host = document.createElement('div');
+    host.getBoundingClientRect = () => ({
+      width: 640,
+      height: 400,
+      left: 0,
+      top: 0,
+      right: 640,
+      bottom: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(host);
+    const hostRef = { current: host } as React.RefObject<HTMLElement>;
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PrismRippleBackdrop hostRef={hostRef} active />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const flushTick = (ts: number) => {
+      const cb = rafQueue.shift();
+      if (cb) cb(ts);
+    };
+
+    // Simulate 200Hz display ticks (5ms apart) over 50ms:
+    // t=1000 (initial forced draw), t=1005/1010/1015 skipped, t=1020 draws, t=1025/1030/1035 skipped, t=1040 draws -> 3 draws total.
+    for (let ts = 1000; ts <= 1045; ts += 5) {
+      flushTick(ts);
+    }
+    expect(glowDraw).toHaveBeenCalledTimes(3);
+    expect(fieldDraw).toHaveBeenCalledTimes(3);
+    expect(waveAdvance).toHaveBeenCalledTimes(3);
+
+    // Enable reduced-blur mode (30fps cap, >=33.33ms between draws) without remounting WebGL/Canvas contexts:
+    glowDraw.mockClear();
+    fieldDraw.mockClear();
+    await act(async () => {
+      updatePrismPreferences({ reducedBlur: true });
+    });
+
+    // Next ticks at 1050..1070 are < 33.33ms after lastDraw (1040) -> skipped; 1075 draws (delta 35ms).
+    for (let ts = 1050; ts <= 1075; ts += 5) {
+      flushTick(ts);
+    }
+    expect(glowDraw).toHaveBeenCalledTimes(1);
+    expect(fieldDraw).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    loadSpy.mockRestore();
+    rafSpy.mockRestore();
+    cafSpy.mockRestore();
+    hasFocusSpy.mockRestore();
     host.remove();
   });
 });

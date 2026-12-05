@@ -46,6 +46,8 @@
     "prismEffectsTitle": "光學微調",
     "ambientAura": "氛圍光暈",
     "ambientAuraHint": "在主畫布邊緣投射柔和稜鏡光感",
+    "reducedBlur": "減弱毛玻璃（流暢模式）",
+    "reducedBlurHint": "關閉輸入框與浮層即時毛玻璃模糊並降低裝飾畫布幀率，減輕高更新率螢幕下的渲染與 GPU 開銷",
     "accentTone": "強調色",
     "prismOnlyHint": "切換任意稜鏡光學主題後生效",
     "accentTones": {

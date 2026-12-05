@@ -46,6 +46,8 @@
     "prismEffectsTitle": "Optical accents",
     "ambientAura": "Ambient aura",
     "ambientAuraHint": "Soft prism glow along the workspace edges",
+    "reducedBlur": "Reduced blur (smooth mode)",
+    "reducedBlurHint": "Disable live translucent blur and lower decorative canvas FPS for smoother rendering on high-refresh displays",
     "accentTone": "Accent",
     "prismOnlyHint": "Applies when a Prism Optical theme is active",
     "accentTones": {

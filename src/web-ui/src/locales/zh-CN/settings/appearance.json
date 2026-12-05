@@ -46,6 +46,8 @@
     "prismEffectsTitle": "光学微调",
     "ambientAura": "氛围光晕",
     "ambientAuraHint": "在主画布边缘投射柔和棱镜光感",
+    "reducedBlur": "减弱毛玻璃（流畅模式）",
+    "reducedBlurHint": "关闭输入框与浮层实时毛玻璃模糊并降低装饰画布帧率，减轻高刷屏下的渲染与 GPU 开销",
     "accentTone": "强调色",
     "prismOnlyHint": "切换任意棱镜光学主题后生效",
     "accentTones": {

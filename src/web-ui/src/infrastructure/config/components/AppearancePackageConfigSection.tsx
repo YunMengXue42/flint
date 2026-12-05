@@ -60,8 +60,10 @@ export function AppearancePackageConfigSection() {
   const {
     ambientAura,
     accentTone,
+    reducedBlur,
     setAmbientAura,
     setAccentTone,
+    setReducedBlur,
   } = usePrismPreferences();
   const builtinAppearances = useMemo(
     () => appearanceCatalog.filter(appearance => appearance.source === 'builtin'),
@@ -251,6 +253,24 @@ export function AppearancePackageConfigSection() {
                   className={`appearance-package-config__switch${ambientAura ? ' is-checked' : ''}`}
                   data-testid="prism-ambient-aura-toggle"
                   onClick={() => setAmbientAura(!ambientAura)}
+                >
+                  <span className="appearance-package-config__switch-thumb" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="appearance-package-config__control-row">
+                <span className="appearance-package-config__control-copy">
+                  <span className="appearance-package-config__control-label">{t('theme.reducedBlur')}</span>
+                  <span className="appearance-package-config__control-desc">{t('theme.reducedBlurHint')}</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reducedBlur}
+                  aria-label={t('theme.reducedBlur')}
+                  className={`appearance-package-config__switch${reducedBlur ? ' is-checked' : ''}`}
+                  data-testid="prism-reduced-blur-toggle"
+                  onClick={() => setReducedBlur(!reducedBlur)}
                 >
                   <span className="appearance-package-config__switch-thumb" aria-hidden="true" />
                 </button>

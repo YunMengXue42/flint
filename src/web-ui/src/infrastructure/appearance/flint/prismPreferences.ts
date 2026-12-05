@@ -29,6 +29,8 @@ export const PRISM_ACCENT_TONE_SWATCHES: Readonly<Record<PrismAccentTone, string
 export interface PrismPreferences {
   ambientAura: boolean;
   accentTone: PrismAccentTone;
+  /** Disable expensive live backdrop-filter blur and lower decorative canvas FPS for smoother rendering */
+  reducedBlur: boolean;
   /** Ch13: 512K physical context liquid vial & dual-window quota popover */
   contextVial: boolean;
   /** Ch14: Starfield / cut-crystal reasoning effort slider */
@@ -52,10 +54,12 @@ const STORAGE_KEY = 'flint.appearance.prism.prefs.v1';
 const AURA_ATTR = 'data-flint-prism-aura';
 const ACCENT_ATTR = 'data-flint-prism-accent';
 const WALLPAPER_ATTR = 'data-flint-prism-wallpaper';
+const REDUCED_BLUR_ATTR = 'data-flint-prism-reduced-blur';
 
 export const DEFAULT_PRISM_PREFERENCES: Readonly<PrismPreferences> = Object.freeze({
   ambientAura: true,
   accentTone: 'follow',
+  reducedBlur: false,
   contextVial: true,
   effortCrystal: true,
   periodicPicker: '2d',
@@ -93,6 +97,7 @@ function readStoredPreferences(): PrismPreferences {
     return {
       ambientAura: typeof parsed.ambientAura === 'boolean' ? parsed.ambientAura : DEFAULT_PRISM_PREFERENCES.ambientAura,
       accentTone: isPrismAccentTone(parsed.accentTone) ? parsed.accentTone : DEFAULT_PRISM_PREFERENCES.accentTone,
+      reducedBlur: typeof parsed.reducedBlur === 'boolean' ? parsed.reducedBlur : DEFAULT_PRISM_PREFERENCES.reducedBlur,
       contextVial: typeof parsed.contextVial === 'boolean' ? parsed.contextVial : DEFAULT_PRISM_PREFERENCES.contextVial,
       effortCrystal: typeof parsed.effortCrystal === 'boolean' ? parsed.effortCrystal : DEFAULT_PRISM_PREFERENCES.effortCrystal,
       periodicPicker: isPrismPeriodicPickerMode(parsed.periodicPicker) ? parsed.periodicPicker : DEFAULT_PRISM_PREFERENCES.periodicPicker,
@@ -119,6 +124,7 @@ export function applyPrismPreferencesToRoot(prefs: PrismPreferences = currentPre
   root.setAttribute(AURA_ATTR, prefs.ambientAura ? 'on' : 'off');
   root.setAttribute(ACCENT_ATTR, prefs.accentTone);
   root.setAttribute(WALLPAPER_ATTR, prefs.wallpaperEnabled ? 'on' : 'off');
+  root.setAttribute(REDUCED_BLUR_ATTR, prefs.reducedBlur ? 'on' : 'off');
   root.style.setProperty('--prism-wallpaper-scrim', String(prefs.wallpaperScrim));
 }
 
@@ -189,6 +195,10 @@ export function setPrismAccentTone(tone: PrismAccentTone): void {
   updatePrismPreferences({ accentTone: tone });
 }
 
+export function setPrismReducedBlur(enabled: boolean): void {
+  updatePrismPreferences({ reducedBlur: enabled });
+}
+
 export function resetPrismPreferences(): void {
   persist({ ...DEFAULT_PRISM_PREFERENCES });
 }
@@ -202,6 +212,7 @@ export function subscribePrismPreferences(listener: () => void): () => void {
 export function usePrismPreferences(): PrismPreferences & {
   setAmbientAura: (enabled: boolean) => void;
   setAccentTone: (tone: PrismAccentTone) => void;
+  setReducedBlur: (enabled: boolean) => void;
   updatePreferences: (patch: Partial<PrismPreferences>) => void;
 } {
   const snapshot = useSyncExternalStore(
@@ -213,6 +224,7 @@ export function usePrismPreferences(): PrismPreferences & {
     ...snapshot,
     setAmbientAura: setPrismAmbientAura,
     setAccentTone: setPrismAccentTone,
+    setReducedBlur: setPrismReducedBlur,
     updatePreferences: updatePrismPreferences,
   };
 }
