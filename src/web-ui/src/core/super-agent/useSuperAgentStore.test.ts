@@ -11,7 +11,12 @@ import {
 } from '@/infrastructure/peer-device/deviceSurface';
 import { superAgentApi } from './superAgentApi';
 import type { BatchApprovalResult, ChiefMemorySearchResponse, SuperAgentOverview } from './types';
-import { useSuperAgentStore } from './useSuperAgentStore';
+import {
+  SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+  useSuperAgentStore,
+} from './useSuperAgentStore';
+import { workspaceManager } from '@/infrastructure/services/business/workspaceManager';
+import { WorkspaceKind } from '@/shared/types/global-state';
 
 const store = useSuperAgentStore;
 const batchResult: BatchApprovalResult = {
@@ -211,6 +216,68 @@ describe('Chief device projection', () => {
     expect(await store.getState().refresh()).toBeNull();
     expect(invoke).toHaveBeenCalledWith('flint_super_agent_overview', { request: {} });
     expect(store.getState()).toMatchObject({ overview: null, loading: false, error: 'Chief is unsupported on this peer' });
+  });
+
+  it('guards local-surface remote workspaces with an explicit unsupported error and reloads when switching back to local', async () => {
+    const localOverview = await superAgentApi.overview();
+    const overviewSpy = vi.spyOn(superAgentApi, 'overview').mockResolvedValue(localOverview);
+    let currentWorkspace: { id: string; workspaceKind: WorkspaceKind } | null = {
+      id: 'remote-ssh-1',
+      workspaceKind: WorkspaceKind.Remote,
+    };
+    const workspaceListeners = new Set<() => void>();
+    vi.spyOn(workspaceManager, 'getState').mockImplementation(() => ({
+      currentWorkspace,
+    }) as any);
+    vi.spyOn(workspaceManager, 'addEventListener').mockImplementation((listener) => {
+      workspaceListeners.add(listener as () => void);
+      return () => { workspaceListeners.delete(listener as () => void); };
+    });
+
+    unsubscribe = store.getState().ensureSubscribed();
+    expect(overviewSpy).not.toHaveBeenCalled();
+    expect(store.getState()).toMatchObject({
+      overview: null,
+      loading: false,
+      error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+    });
+
+    // Explicit refresh on remote workspace still reports explicit unsupported state without IPC.
+    expect(await store.getState().refresh()).toBeNull();
+    expect(overviewSpy).not.toHaveBeenCalled();
+
+    // Switching back to a local workspace triggers automatic overview hydration.
+    currentWorkspace = { id: 'local-1', workspaceKind: WorkspaceKind.Assistant };
+    workspaceListeners.forEach((fn) => fn());
+    await vi.waitFor(() => expect(overviewSpy).toHaveBeenCalledTimes(1));
+    expect(store.getState()).toMatchObject({
+      overview: localOverview,
+      loading: false,
+      error: null,
+    });
+
+    // Switching back to remote clears overview and re-enters explicit unsupported state.
+    currentWorkspace = { id: 'remote-ssh-1', workspaceKind: WorkspaceKind.Remote };
+    workspaceListeners.forEach((fn) => fn());
+    expect(store.getState()).toMatchObject({
+      overview: null,
+      loading: false,
+      error: SUPER_AGENT_REMOTE_WORKSPACE_UNSUPPORTED_ERROR,
+    });
+    expect(overviewSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not block peer-device overview refresh when the local workspace state is remote', async () => {
+    const peerOverview = await superAgentApi.overview();
+    const overviewSpy = vi.spyOn(superAgentApi, 'overview').mockResolvedValue(peerOverview);
+    vi.spyOn(workspaceManager, 'getState').mockReturnValue({
+      currentWorkspace: { id: 'remote-ssh-1', workspaceKind: WorkspaceKind.Remote },
+    } as any);
+
+    commitSurface('peer-chief', false);
+    expect(await store.getState().refresh()).toBe(peerOverview);
+    expect(overviewSpy).toHaveBeenCalledTimes(1);
+    expect(store.getState()).toMatchObject({ overview: peerOverview, loading: false, error: null });
   });
 });
 

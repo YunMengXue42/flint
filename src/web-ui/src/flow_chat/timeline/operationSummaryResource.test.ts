@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { loadOperationSummary } from './operationSummaryResource';
+import {
+  loadOperationSummary,
+  MISSING_OPERATION_SUMMARY_TTL_MS,
+} from './operationSummaryResource';
 
 const api = vi.hoisted(() => ({ getOperationSummary: vi.fn() }));
 vi.mock('../../infrastructure/api', () => ({ snapshotAPI: api }));
@@ -29,4 +32,43 @@ it('bounds IO, drops obsolete queued readers, and retains work needed by another
   await vi.waitFor(() => expect(api.getOperationSummary).toHaveBeenCalledTimes(6));
   complete.get('active-0')!({ linesAdded: 1, linesRemoved: 0 });
   expect(await retry).toEqual({ additions: 1, deletions: 0 });
+});
+
+it('negatively caches Operation not found rejections for a bounded TTL without swallowing transport errors', async () => {
+  api.getOperationSummary.mockReset();
+  vi.useFakeTimers();
+  try {
+    api.getOperationSummary.mockRejectedValueOnce(
+      new Error('Failed to get operation summary: Operation not found: Delete_17_f3259861'),
+    );
+
+    expect(await loadOperationSummary('s-missing', 'Delete_17_f3259861', 2, () => true)).toBeNull();
+    expect(api.getOperationSummary).toHaveBeenCalledTimes(1);
+
+    // Repeated remounts within the TTL resolve null immediately without re-invoking IPC.
+    expect(await loadOperationSummary('s-missing', 'Delete_17_f3259861', 2, () => true)).toBeNull();
+    expect(api.getOperationSummary).toHaveBeenCalledTimes(1);
+
+    // After the negative TTL expires, a later retry reaches the API again.
+    vi.advanceTimersByTime(MISSING_OPERATION_SUMMARY_TTL_MS + 1);
+    api.getOperationSummary.mockResolvedValueOnce({ linesAdded: 3, linesRemoved: 1 });
+    expect(await loadOperationSummary('s-missing', 'Delete_17_f3259861', 2, () => true)).toEqual({
+      additions: 3,
+      deletions: 1,
+    });
+    expect(api.getOperationSummary).toHaveBeenCalledTimes(2);
+
+    // Non-not-found errors still reject loudly and are never negatively cached.
+    api.getOperationSummary.mockRejectedValueOnce(new Error('SSH connection closed'));
+    await expect(loadOperationSummary('s-missing', 'transport-err', 2, () => true)).rejects.toThrow(
+      'SSH connection closed',
+    );
+    api.getOperationSummary.mockResolvedValueOnce({ linesAdded: 2, linesRemoved: 0 });
+    expect(await loadOperationSummary('s-missing', 'transport-err', 2, () => true)).toEqual({
+      additions: 2,
+      deletions: 0,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });
