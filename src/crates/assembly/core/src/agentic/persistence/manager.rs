@@ -82,6 +82,8 @@ pub use openbitfun_services_core::session::SessionMetadataPage;
 const TRANSCRIPT_SCHEMA_VERSION: u32 = 1;
 const COMPRESSION_TRANSCRIPT_SCHEMA_VERSION: u32 = 1;
 const COMPRESSION_TRANSCRIPT_CREATE_ATTEMPTS: usize = 32;
+const MAX_RETAINED_TURN_CONTEXT_SNAPSHOTS: usize = 16;
+const MAX_RETAINED_COMPRESSION_TRANSCRIPTS: usize = 3;
 const TOKEN_ANCHOR_SCHEMA_VERSION: u32 = 1;
 const SESSION_TURN_READ_CONCURRENCY: usize = 4;
 static SESSION_ACTIVITY_REPAIR_SLOTS: Semaphore = Semaphore::const_new(2);
@@ -2399,7 +2401,78 @@ impl PersistenceManager {
             &self.context_snapshot_path(workspace_path, session_id, turn_index),
             &snapshot,
         )
-        .await
+        .await?;
+
+        self.prune_old_turn_context_snapshots(
+            workspace_path,
+            session_id,
+            turn_index,
+            MAX_RETAINED_TURN_CONTEXT_SNAPSHOTS,
+        )
+        .await;
+
+        Ok(())
+    }
+
+    async fn prune_old_turn_context_snapshots(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        keep_turn_index: usize,
+        max_retained: usize,
+    ) -> usize {
+        if max_retained == 0 {
+            return 0;
+        }
+        let dir = self.snapshots_dir(workspace_path, session_id);
+        let Ok(mut rd) = fs::read_dir(&dir).await else {
+            return 0;
+        };
+
+        let mut snapshots: Vec<(usize, PathBuf)> = Vec::new();
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let Some(index_str) = stem.strip_prefix("context-") else {
+                continue;
+            };
+            if index_str.is_empty() || !index_str.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(index) = index_str.parse::<usize>() {
+                snapshots.push((index, path));
+            }
+        }
+
+        if snapshots.len() <= max_retained {
+            return 0;
+        }
+
+        snapshots.sort_by(|a, b| {
+            let a_keep = a.0 == keep_turn_index;
+            let b_keep = b.0 == keep_turn_index;
+            b_keep.cmp(&a_keep).then_with(|| b.0.cmp(&a.0))
+        });
+
+        let mut deleted = 0usize;
+        for (_, path) in snapshots.into_iter().skip(max_retained) {
+            if fs::remove_file(&path).await.is_ok() {
+                deleted += 1;
+            }
+        }
+
+        if deleted > 0 {
+            debug!(
+                "Pruned old turn context snapshots: session_id={} deleted={} kept={}",
+                session_id, deleted, max_retained
+            );
+        }
+        deleted
     }
 
     pub async fn load_turn_context_snapshot(
@@ -4812,7 +4885,7 @@ impl PersistenceManager {
         Ok(turns[start..].to_vec())
     }
 
-    fn compression_transcript_boundary_from_file_name(file_name: &str) -> Option<usize> {
+    fn compression_transcript_stem_and_boundary(file_name: &str) -> Option<(&str, usize)> {
         let stem = file_name
             .strip_suffix(".meta.json")
             .or_else(|| file_name.strip_suffix(".txt"))?;
@@ -4826,7 +4899,83 @@ impl PersistenceManager {
         {
             return None;
         }
-        boundary.parse().ok()
+        boundary.parse().ok().map(|parsed| (stem, parsed))
+    }
+
+    fn compression_transcript_boundary_from_file_name(file_name: &str) -> Option<usize> {
+        Self::compression_transcript_stem_and_boundary(file_name).map(|(_, boundary)| boundary)
+    }
+
+    async fn prune_old_compression_transcripts(
+        &self,
+        workspace_path: &Path,
+        session_id: &str,
+        keep_stem: &str,
+        max_retained: usize,
+    ) -> usize {
+        if max_retained == 0 {
+            return 0;
+        }
+        let dir = self.compression_transcripts_dir(workspace_path, session_id);
+        let Ok(mut rd) = fs::read_dir(&dir).await else {
+            return 0;
+        };
+
+        let mut grouped: HashMap<String, (usize, u64, Vec<PathBuf>)> = HashMap::new();
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let Some((stem, boundary)) = Self::compression_transcript_stem_and_boundary(&file_name)
+            else {
+                continue;
+            };
+            let modified_ms = entry
+                .metadata()
+                .await
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .map(Self::system_time_to_unix_ms)
+                .unwrap_or(0);
+            let slot = grouped
+                .entry(stem.to_string())
+                .or_insert_with(|| (boundary, modified_ms, Vec::new()));
+            slot.1 = slot.1.max(modified_ms);
+            slot.2.push(entry.path());
+        }
+
+        if grouped.len() <= max_retained {
+            return 0;
+        }
+
+        let mut ordered: Vec<(String, usize, u64, Vec<PathBuf>)> = grouped
+            .into_iter()
+            .map(|(stem, (boundary, modified_ms, paths))| (stem, boundary, modified_ms, paths))
+            .collect();
+        ordered.sort_by(|a, b| {
+            let a_keep = a.0 == keep_stem;
+            let b_keep = b.0 == keep_stem;
+            b_keep
+                .cmp(&a_keep)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.0.cmp(&a.0))
+        });
+
+        let mut deleted = 0usize;
+        for (_, _, _, paths) in ordered.into_iter().skip(max_retained) {
+            for path in paths {
+                if fs::remove_file(&path).await.is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+
+        if deleted > 0 {
+            debug!(
+                "Pruned old compression transcripts: session_id={} deleted_files={} kept_stems={}",
+                session_id, deleted, max_retained
+            );
+        }
+        deleted
     }
 
     pub(crate) async fn create_compression_transcript(
@@ -4967,6 +5116,15 @@ impl PersistenceManager {
                 stem
             ))
             .map_err(|error| OpenBitFunError::Validation(error.to_string()))?;
+
+            self.prune_old_compression_transcripts(
+                workspace_path,
+                session_id,
+                &stem,
+                MAX_RETAINED_COMPRESSION_TRANSCRIPTS,
+            )
+            .await;
+
             return Ok(Some(CompressionTranscriptArtifact {
                 uri,
                 index_range: rendered.index_range.clone(),
@@ -7996,6 +8154,170 @@ mod tests {
             .compression_transcripts_dir(workspace.path(), &session_id)
             .join("not-owned.txt")
             .exists());
+    }
+
+    #[tokio::test]
+    async fn compression_transcript_retention_prunes_oldest_pairs_and_preserves_unowned_files() {
+        let workspace = TestWorkspace::new();
+        let manager =
+            PersistenceManager::new(workspace.path_manager()).expect("persistence manager");
+        let session_id = Uuid::new_v4().to_string();
+        let session = Session::new_with_id(
+            session_id.clone(),
+            "Compression retention".to_string(),
+            "agent".to_string(),
+            SessionConfig {
+                tool_presentation_mode: Default::default(),
+                workspace_path: Some(workspace.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        );
+        manager
+            .save_session(workspace.path(), &session)
+            .await
+            .expect("session should save");
+
+        for turn_index in 0..=4 {
+            let turn_id = format!("turn-{}", turn_index);
+            let mut turn = DialogTurnData::new(
+                turn_id.clone(),
+                turn_index,
+                session_id.clone(),
+                user_message(&format!("user {}", turn_index)),
+            );
+            turn.model_rounds.push(round_with_text(
+                &turn_id,
+                vec![text_item(
+                    &format!("text-{}", turn_index),
+                    &format!("assistant {}", turn_index),
+                )],
+            ));
+            turn.mark_completed();
+            manager
+                .save_dialog_turn(workspace.path(), &turn)
+                .await
+                .expect("turn should save");
+        }
+
+        let mut artifacts = Vec::new();
+        for boundary in 0..=4 {
+            let artifact = manager
+                .create_compression_transcript(
+                    workspace.path(),
+                    &session_id,
+                    boundary,
+                    &format!("compression-{}", boundary),
+                    "auto",
+                )
+                .await
+                .expect("transcript should create")
+                .expect("persisted turns should produce transcript");
+            if boundary == 0 {
+                std::fs::write(
+                    manager
+                        .compression_transcripts_dir(workspace.path(), &session_id)
+                        .join("not-owned.txt"),
+                    "keep",
+                )
+                .expect("unowned file should write");
+            }
+            artifacts.push(artifact);
+        }
+
+        // Only the newest MAX_RETAINED_COMPRESSION_TRANSCRIPTS (3) pairs remain (boundaries 2, 3, 4).
+        for (idx, artifact) in artifacts.iter().enumerate() {
+            if idx < 2 {
+                assert!(
+                    !artifact.transcript_path.exists(),
+                    "boundary {idx} txt should be pruned"
+                );
+                assert!(
+                    !artifact.meta_path.exists(),
+                    "boundary {idx} meta should be pruned"
+                );
+            } else {
+                assert!(
+                    artifact.transcript_path.exists(),
+                    "boundary {idx} txt should be retained"
+                );
+                assert!(
+                    artifact.meta_path.exists(),
+                    "boundary {idx} meta should be retained"
+                );
+            }
+        }
+        assert!(manager
+            .compression_transcripts_dir(workspace.path(), &session_id)
+            .join("not-owned.txt")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn turn_context_snapshot_retention_prunes_oldest_and_keeps_skill_agent_and_unowned() {
+        let workspace = TestWorkspace::new();
+        let manager =
+            PersistenceManager::new(workspace.path_manager()).expect("persistence manager");
+        let session_id = Uuid::new_v4().to_string();
+        let session = Session::new_with_id(
+            session_id.clone(),
+            "Snapshot retention".to_string(),
+            "agent".to_string(),
+            SessionConfig {
+                tool_presentation_mode: Default::default(),
+                workspace_path: Some(workspace.path().to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        );
+        manager
+            .save_session(workspace.path(), &session)
+            .await
+            .expect("session should save");
+
+        let total_turns = super::MAX_RETAINED_TURN_CONTEXT_SNAPSHOTS + 4;
+        for turn_index in 0..total_turns {
+            manager
+                .save_turn_context_snapshot(
+                    workspace.path(),
+                    &session_id,
+                    turn_index,
+                    &[Message::user(format!("msg {}", turn_index))],
+                )
+                .await
+                .expect("snapshot should save");
+            if turn_index == 0 {
+                let dir = manager.snapshots_dir(workspace.path(), &session_id);
+                std::fs::write(dir.join("skill-agent-0000.json"), "{}")
+                    .expect("skill-agent snapshot should write");
+                std::fs::write(dir.join("custom-note.json"), "{}")
+                    .expect("unowned file should write");
+            }
+        }
+
+        let dir = manager.snapshots_dir(workspace.path(), &session_id);
+        for turn_index in 0..total_turns {
+            let path = manager.context_snapshot_path(workspace.path(), &session_id, turn_index);
+            if turn_index < 4 {
+                assert!(
+                    !path.exists(),
+                    "turn {turn_index} snapshot should be pruned"
+                );
+            } else {
+                assert!(
+                    path.exists(),
+                    "turn {turn_index} snapshot should be retained"
+                );
+            }
+        }
+        assert!(dir.join("skill-agent-0000.json").exists());
+        assert!(dir.join("custom-note.json").exists());
+
+        let (latest_turn, latest_msgs) = manager
+            .load_latest_turn_context_snapshot(workspace.path(), &session_id)
+            .await
+            .expect("latest snapshot should load")
+            .expect("latest snapshot should exist");
+        assert_eq!(latest_turn, total_turns - 1);
+        assert_eq!(latest_msgs.len(), 1);
     }
 
     #[tokio::test]
