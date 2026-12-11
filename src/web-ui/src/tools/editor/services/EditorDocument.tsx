@@ -106,5 +106,27 @@ export function releaseEditorDocument(id: string): void {
   if (document) monacoModelManager.releaseDocumentModel(document.modelKey);
   documents.delete(id);
 }
+export function hasDirtyEditorDocuments(): boolean {
+  return Array.from(documents.values()).some(document => document.snapshot?.isDirty === true);
+}
+
+const handleEditorDocumentsBeforeUnload = (event: BeforeUnloadEvent): void => {
+  if (!hasDirtyEditorDocuments()) return;
+  event.preventDefault();
+  event.returnValue = '';
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleEditorDocumentsBeforeUnload);
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', handleEditorDocumentsBeforeUnload);
+    }
+  });
+}
+
 export const EditorDocumentContext = createContext<EditorDocument | null>(null);
 export const useEditorDocument = () => useContext(EditorDocumentContext);

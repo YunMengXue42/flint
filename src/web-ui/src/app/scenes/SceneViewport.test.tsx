@@ -10,12 +10,21 @@ const sceneDataContext = React.createContext('initial');
 const sceneHarness = vi.hoisted(() => {
   let resolveAgents: (() => void) | null = null;
   let agentsAreReady = false;
-  const agentsReady = new Promise<void>((resolve) => {
+  let agentsReady = new Promise<void>((resolve) => {
     resolveAgents = () => {
       agentsAreReady = true;
       resolve();
     };
   });
+  const resetAgents = () => {
+    agentsAreReady = false;
+    agentsReady = new Promise<void>((resolve) => {
+      resolveAgents = () => {
+        agentsAreReady = true;
+        resolve();
+      };
+    });
+  };
 
   return {
     state: {
@@ -24,9 +33,10 @@ const sceneHarness = vi.hoisted(() => {
       navigationMotion: 'instant',
       navigationSequence: 0,
     } as { openTabs: { id: string; lastUsed: number; pane?: 'primary' | 'secondary' }[]; activeTabId: string | null; navigationMotion: string; navigationSequence: number; paneSelections?: PaneSelections },
-    agentsReady,
+    getAgentsReady: () => agentsReady,
     agentsAreReady: () => agentsAreReady,
     resolveAgents: () => resolveAgents?.(),
+    resetAgents,
     settingsSuspension: null as Promise<void> | null,
     settingsRender: vi.fn(),
   };
@@ -81,7 +91,7 @@ vi.mock('./welcome/WelcomeScene', () => ({
 vi.mock('./agents/AgentsScene', () => ({
   default: () => {
     if (!sceneHarness.agentsAreReady()) {
-      throw sceneHarness.agentsReady;
+      throw sceneHarness.getAgentsReady();
     }
     return <div data-testid="agents-scene-content" />;
   },
@@ -483,6 +493,56 @@ describe('SceneViewport transitions', () => {
     expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toEqual(['session']);
     expect(container.querySelector('[data-testid="session-scene-content"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="settings-scene-content"]')).toBeNull();
+  });
+
+  it('keeps the last presented scene visible across rapid cold switches (A -> cold B -> cold C) with no blank frame', async () => {
+    sceneHarness.resetAgents();
+    act(() => root.render(<SceneViewport />));
+    expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toEqual(['session']);
+
+    // Switch to cold B (agents, still suspended)
+    sceneHarness.state = {
+      openTabs: [
+        { id: 'session', lastUsed: 0 },
+        { id: 'agents', lastUsed: 1 },
+      ],
+      activeTabId: 'agents',
+      navigationMotion: 'pointer',
+      navigationSequence: 1,
+    };
+    await act(async () => {
+      root.render(<SceneViewport />);
+      await Promise.resolve();
+    });
+    expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toEqual(['session']);
+
+    // Before B resolves, switch to cold C (settings, suspended)
+    let resolveSettings!: () => void;
+    sceneHarness.settingsSuspension = new Promise<void>(resolve => { resolveSettings = resolve; });
+    sceneHarness.state = {
+      openTabs: [
+        { id: 'session', lastUsed: 0 },
+        { id: 'agents', lastUsed: 1 },
+        { id: 'settings', lastUsed: 2 },
+      ],
+      activeTabId: 'settings',
+      navigationMotion: 'pointer',
+      navigationSequence: 2,
+    };
+    await act(async () => {
+      root.render(<SceneViewport />);
+      await Promise.resolve();
+    });
+    // Must still keep A ('session') visible instead of promoting suspended B ('agents') and flashing blank.
+    expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toEqual(['session']);
+
+    // Once C resolves, C becomes visible cleanly.
+    sceneHarness.settingsSuspension = null;
+    await act(async () => {
+      resolveSettings();
+      await Promise.resolve();
+    });
+    expect(visibleScenes().map(scene => scene.getAttribute('data-scene-id'))).toContain('settings');
   });
 
 });

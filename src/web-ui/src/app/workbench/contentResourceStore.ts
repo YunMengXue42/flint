@@ -106,7 +106,31 @@ export const useContentResourceStore = create<ResourceState>((set, get) => ({
   }),
 }));
 
+export function hasDirtyContentResources(): boolean {
+  return Object.values(useContentResourceStore.getState().resources).some(
+    resource => resource.isDirty,
+  );
+}
+
 const stopRenameListener = globalEventBus.on<FileResourceRenamedEvent>('workspace:file-renamed', event => {
   useContentResourceStore.getState().renameFile(event, event.oldPath, event.newPath);
 });
-if (import.meta.hot) import.meta.hot.dispose(stopRenameListener);
+
+const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
+  if (!hasDirtyContentResources()) return;
+  event.preventDefault();
+  event.returnValue = '';
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleBeforeUnload);
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    stopRenameListener();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    }
+  });
+}

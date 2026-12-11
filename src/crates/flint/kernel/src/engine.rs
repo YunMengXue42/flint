@@ -849,7 +849,7 @@ impl KernelSession {
                         &uuid::Uuid::new_v4().simple().to_string()[..8]
                     )
                 });
-            let _ = self.queue.drain_steering();
+            let _ = self.queue.close_steering();
             self.ports.events.emit(KernelEvent::TurnCompleted {
                 session_id: self.session_id.clone(),
                 turn_id,
@@ -882,7 +882,7 @@ impl KernelSession {
         };
         self.extensions.run_before_turn(&mut before_input).await;
         if let Some(reason) = before_input.abort_reason {
-            let _ = self.queue.drain_steering();
+            let _ = self.queue.close_steering();
             self.ports.events.emit(KernelEvent::TurnStarted {
                 manual_compaction: false,
                 session_id: self.session_id.clone(),
@@ -898,6 +898,7 @@ impl KernelSession {
             return KernelTurnOutcome::Aborted(reason);
         }
 
+        self.queue.open_steering();
         self.ports.events.emit(KernelEvent::TurnStarted {
             manual_compaction: false,
             session_id: self.session_id.clone(),
@@ -1159,6 +1160,14 @@ impl KernelSession {
             }
         };
 
+        // Atomically close mid-turn steering intake before async post-turn checkpointing.
+        // Any directive that arrived after the last steering drain is preserved as a
+        // high-priority follow-up on clean completion rather than silently discarded.
+        let leftover_steering = self.queue.close_steering();
+        if !leftover_steering.is_empty() && matches!(outcome, KernelTurnOutcome::Completed(_)) {
+            self.queue.requeue_steering_as_follow_up(leftover_steering);
+        }
+
         self.meta.status = outcome.status_str().to_string();
         self.meta.finish_summary = Some(outcome.summary_text().to_string());
         self.meta.elapsed_s = (unix_now_secs() - self.meta.t0).max(0.0);
@@ -1183,10 +1192,6 @@ impl KernelSession {
                 },
             );
         }
-
-        // Drain any orphaned steering items before turn exit so `DualInputQueue`
-        // never leaves the session permanently marked busy.
-        let _ = self.queue.drain_steering();
 
         self.ports.events.emit(KernelEvent::TurnCompleted {
             session_id: self.session_id.clone(),

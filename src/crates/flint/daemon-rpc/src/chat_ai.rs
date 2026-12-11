@@ -1263,19 +1263,31 @@ struct FlintTurnQueueFile {
     prompts: Vec<FlintTurnQueuePrompt>,
 }
 
+fn is_active_turn_queue_status(status: &str) -> bool {
+    matches!(status, "pending" | "dispatching")
+}
+
 impl FlintTurnQueueFile {
+    fn recover_interrupted_dispatches(&mut self) {
+        for item in &mut self.prompts {
+            if item.status == "dispatching" {
+                item.status = "failed".to_string();
+            }
+        }
+    }
+
     fn prune_terminal(&mut self) {
         let terminal_count = self
             .prompts
             .iter()
-            .filter(|p| p.status != "pending")
+            .filter(|p| !is_active_turn_queue_status(&p.status))
             .count();
         if terminal_count <= MAX_TERMINAL_TURN_PROMPTS {
             return;
         }
         let mut to_drop = terminal_count - MAX_TERMINAL_TURN_PROMPTS;
         self.prompts.retain(|p| {
-            if p.status != "pending" && to_drop > 0 {
+            if !is_active_turn_queue_status(&p.status) && to_drop > 0 {
                 to_drop -= 1;
                 false
             } else {
@@ -1415,6 +1427,7 @@ impl ChatAiStore {
             read_json_or_default(&data_dir.join("turn_checkpoints.json"));
         let mut turn_queue: FlintTurnQueueFile =
             read_json_or_default(&data_dir.join("turn_queue.json"));
+        turn_queue.recover_interrupted_dispatches();
         turn_queue.prune_terminal();
         let mut workers: FlintWorkersFile = read_json_or_default(&data_dir.join("workers.json"));
         workers.prune_terminal();
@@ -2030,14 +2043,28 @@ impl ChatAiStore {
         if self.get_kernel_manager().is_none() && self.sessions_store.get_acp_bridge().is_none() {
             return;
         }
+        // Atomically claim the head pending prompt under the queue lock (`pending -> dispatching`)
+        // so single-flight draining never double-dispatches and `flint_turn_queue_cancel` cannot
+        // report `true` for a prompt that is already being dispatched.
         let next_prompt = {
-            let guard = self.state.lock().await;
-            guard
+            let mut guard = self.state.lock().await;
+            if guard
                 .turn_queue
                 .prompts
                 .iter()
-                .find(|p| p.session_id == session_id && p.status == "pending")
-                .cloned()
+                .any(|p| p.session_id == session_id && p.status == "dispatching")
+            {
+                return;
+            }
+            let mut claimed: Option<FlintTurnQueuePrompt> = None;
+            for item in &mut guard.turn_queue.prompts {
+                if item.session_id == session_id && item.status == "pending" {
+                    item.status = "dispatching".to_string();
+                    claimed = Some(item.clone());
+                    break;
+                }
+            }
+            claimed
         };
         let Some(prompt) = next_prompt else {
             return;
@@ -2046,7 +2073,7 @@ impl ChatAiStore {
         let published = {
             let mut guard = self.state.lock().await;
             for item in &mut guard.turn_queue.prompts {
-                if item.id == prompt.id && item.status == "pending" {
+                if item.id == prompt.id && item.status == "dispatching" {
                     item.status = if res.is_ok() {
                         "dispatched".to_string()
                     } else {
@@ -7446,30 +7473,37 @@ fn register_orchestration_and_stream_commands(
                                     "imageContexts": image_contexts
                                 }));
                                 prompt.require_native_local_scope()?;
-                                km.steer_turn(&session_id, content.clone(), images)?;
-                                prompt.status = "dispatched".to_string();
+                                // Only mark dispatched when the active turn atomically accepted
+                                // mid-turn steering; otherwise stay pending for single-flight drain.
+                                if km
+                                    .try_steer_turn(&session_id, content.clone(), images)?
+                                    .is_some()
+                                {
+                                    prompt.status = "dispatched".to_string();
+                                }
                             }
                         }
                     } else if !is_busy {
-                        // Session is idle: execute immediately if a runtime owns it.
-                        let has_pending_ahead = {
+                        // Session is idle: execute immediately if a runtime owns it and no prior
+                        // prompt is already pending or dispatching.
+                        let has_active_ahead = {
                             let guard = store.state.lock().await;
-                            guard
-                                .turn_queue
-                                .prompts
-                                .iter()
-                                .any(|p| p.session_id == session_id && p.status == "pending")
+                            guard.turn_queue.prompts.iter().any(|p| {
+                                p.session_id == session_id
+                                    && is_active_turn_queue_status(&p.status)
+                            })
                         };
                         let can_dispatch_kernel =
                             !is_acp_session_id_prefix(&session_id)
                                 && store.get_kernel_manager().is_some();
-                        if !has_pending_ahead && (acp_client.is_some() || can_dispatch_kernel) {
+                        if !has_active_ahead && (acp_client.is_some() || can_dispatch_kernel) {
                             store.dispatch_flint_turn_prompt(&prompt, &events).await?;
                             prompt.status = "dispatched".to_string();
                         }
                     }
                 }
 
+                let prompt_id = prompt.id.clone();
                 let mut guard = store.state.lock().await;
                 guard.turn_queue.prompts.push(prompt.clone());
                 guard.turn_queue.prune_terminal();
@@ -7488,6 +7522,29 @@ fn register_orchestration_and_stream_commands(
                     .await?;
 
                 events.emit("flint://turn-queue-updated", json!(pending_for_session));
+
+                // Close the busy-snapshot / completion-event race: if the previous turn finished
+                // before this pending prompt entered the queue (or rejected late steering), wake
+                // the single-flight drainer right away so the prompt is never stranded.
+                if prompt.status == "pending"
+                    && has_runtime
+                    && !store.is_session_actively_running(&session_id).await
+                {
+                    store
+                        .drain_flint_turn_queue_for_session(&session_id, &events)
+                        .await;
+                    let guard = store.state.lock().await;
+                    if let Some(updated) = guard
+                        .turn_queue
+                        .prompts
+                        .iter()
+                        .find(|p| p.id == prompt_id)
+                        .cloned()
+                    {
+                        prompt = updated;
+                    }
+                }
+
                 to_json(&prompt, "flint turn queue prompt")
             }
         });

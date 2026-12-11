@@ -158,7 +158,10 @@
     transition: none;
   }
 
-  .openbitfun-scene-viewport__scene--outgoing.openbitfun-scene-viewport__scene--visible {
+  // Never hide the outgoing scene during 'holding', where it is the only
+  // visible surface while the incoming scene is still suspended.
+  .openbitfun-scene-viewport__clip:not([data-scene-motion-phase='holding'])
+    .openbitfun-scene-viewport__scene--outgoing.openbitfun-scene-viewport__scene--visible {
     opacity: 0 !important;
     transition: none !important;
   }

@@ -30,10 +30,16 @@ impl QueuedInput {
     }
 }
 
+#[derive(Debug, Default)]
+struct SteeringQueue {
+    accepting: bool,
+    items: VecDeque<QueuedInput>,
+}
+
 /// Thread-safe concurrent control handle shared between the host UI and a running `KernelSession`.
 #[derive(Clone, Default)]
 pub struct DualInputQueue {
-    steering: Arc<Mutex<VecDeque<QueuedInput>>>,
+    steering: Arc<Mutex<SteeringQueue>>,
     follow_up: Arc<Mutex<VecDeque<QueuedInput>>>,
     cancel: Arc<Mutex<CancellationToken>>,
     cancel_epoch: Arc<AtomicU64>,
@@ -42,21 +48,66 @@ pub struct DualInputQueue {
 impl DualInputQueue {
     pub fn new() -> Self {
         Self {
-            steering: Arc::new(Mutex::new(VecDeque::new())),
+            steering: Arc::new(Mutex::new(SteeringQueue::default())),
             follow_up: Arc::new(Mutex::new(VecDeque::new())),
             cancel: Arc::new(Mutex::new(CancellationToken::new())),
             cancel_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Enqueue a mid-turn steering message (delivered before the next model round).
+    /// Mark the active turn as accepting mid-turn steering directives.
+    pub fn open_steering(&self) {
+        if let Ok(mut q) = self.steering.lock() {
+            q.accepting = true;
+        }
+    }
+
+    /// Atomically close mid-turn steering intake and return any unconsumed steering items
+    /// that arrived before closure. Once closed, [`Self::try_push_steering`] returns `None`.
+    pub fn close_steering(&self) -> Vec<QueuedInput> {
+        self.steering
+            .lock()
+            .map(|mut q| {
+                q.accepting = false;
+                q.items.drain(..).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Enqueue a mid-turn steering message only if the active turn is still accepting steering.
+    /// Returns `None` once the turn has entered its closing / post-turn checkpoint phase.
+    pub fn try_push_steering(&self, text: impl Into<String>, images: Vec<Value>) -> Option<String> {
+        let mut q = self.steering.lock().ok()?;
+        if !q.accepting {
+            return None;
+        }
+        let item = QueuedInput::new(text, images);
+        let id = item.id.clone();
+        q.items.push_back(item);
+        Some(id)
+    }
+
+    /// Enqueue a mid-turn steering message unconditionally (used by tests and direct harness callers).
     pub fn push_steering(&self, text: impl Into<String>, images: Vec<Value>) -> String {
         let item = QueuedInput::new(text, images);
         let id = item.id.clone();
         if let Ok(mut q) = self.steering.lock() {
-            q.push_back(item);
+            q.items.push_back(item);
         }
         id
+    }
+
+    /// Re-queue unconsumed steering directives at the front of `follow_up` (preserving FIFO order)
+    /// so directives arriving at a turn boundary are never silently dropped.
+    pub fn requeue_steering_as_follow_up(&self, items: Vec<QueuedInput>) {
+        if items.is_empty() {
+            return;
+        }
+        if let Ok(mut q) = self.follow_up.lock() {
+            for item in items.into_iter().rev() {
+                q.push_front(item);
+            }
+        }
     }
 
     /// Enqueue a follow-up prompt (delivered only after the current turn naturally settles).
@@ -73,7 +124,7 @@ impl DualInputQueue {
     pub fn drain_steering(&self) -> Vec<QueuedInput> {
         self.steering
             .lock()
-            .map(|mut q| q.drain(..).collect())
+            .map(|mut q| q.items.drain(..).collect())
             .unwrap_or_default()
     }
 
@@ -83,7 +134,7 @@ impl DualInputQueue {
     }
 
     pub fn pending_steering_count(&self) -> usize {
-        self.steering.lock().map(|q| q.len()).unwrap_or(0)
+        self.steering.lock().map(|q| q.items.len()).unwrap_or(0)
     }
 
     pub fn pending_follow_up_count(&self) -> usize {
@@ -97,7 +148,8 @@ impl DualInputQueue {
             tok.cancel();
         }
         if let Ok(mut q) = self.steering.lock() {
-            q.clear();
+            q.accepting = false;
+            q.items.clear();
         }
         if let Ok(mut q) = self.follow_up.lock() {
             q.clear();
@@ -191,5 +243,27 @@ mod tests {
         assert!(!live_tok.is_cancelled());
         q.cancel();
         assert!(live_tok.is_cancelled());
+    }
+
+    #[test]
+    fn steering_gate_closes_atomically_and_requeues_leftovers_fifo() {
+        let q = DualInputQueue::new();
+        // Closed by default when no turn is running.
+        assert!(q.try_push_steering("too early", vec![]).is_none());
+
+        q.open_steering();
+        assert!(q.try_push_steering("late-1", vec![]).is_some());
+        assert!(q.try_push_steering("late-2", vec![]).is_some());
+
+        let leftover = q.close_steering();
+        assert_eq!(leftover.len(), 2);
+        // Once closed, late steering is rejected instead of silently dropped.
+        assert!(q.try_push_steering("during checkpoint", vec![]).is_none());
+
+        q.push_follow_up("existing-follow-up", vec![]);
+        q.requeue_steering_as_follow_up(leftover);
+        assert_eq!(q.pop_follow_up().unwrap().text, "late-1");
+        assert_eq!(q.pop_follow_up().unwrap().text, "late-2");
+        assert_eq!(q.pop_follow_up().unwrap().text, "existing-follow-up");
     }
 }

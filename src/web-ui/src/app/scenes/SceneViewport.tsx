@@ -568,6 +568,13 @@ function useSceneTransition(activeRenderedSceneId: RenderedSceneId | null,
   const [readyVersion, setReadyVersion] = useState(0);
   const readySceneIdsRef = useRef<Set<RenderedSceneId>>(new Set([EMPTY_SCENE_ID]));
   const previousActiveTabIdRef = useRef<RenderedSceneId | null>(activeRenderedSceneId);
+  // Remember the last scene that actually reached ready/presented state so rapid
+  // cold switches (A -> cold B -> cold C) keep A visible instead of promoting
+  // suspended B as the outgoing surface and flashing a blank frame.
+  const lastPresentedTabIdRef = useRef<RenderedSceneId | null>(activeRenderedSceneId);
+
+  const isSceneReady = (sceneId: RenderedSceneId | null): boolean =>
+    !sceneId || readySceneIdsRef.current.has(sceneId);
 
   const markSceneReady = useCallback((sceneId: SceneTabId) => {
     if (!readySceneIdsRef.current.has(sceneId)) {
@@ -579,15 +586,19 @@ function useSceneTransition(activeRenderedSceneId: RenderedSceneId | null,
   }, []);
 
   // Derive the outgoing id during render as well as from state. Pointer
-  // navigation keeps that scene as the only visible surface until the target
-  // has resolved through Suspense, then swaps atomically to the incoming scene.
+  // navigation keeps the last presented scene as the only visible surface until
+  // the target has resolved through Suspense, then swaps atomically.
   const activeSceneChanged = previousActiveTabIdRef.current !== activeRenderedSceneId;
+  const resolvedOutgoingTabId = isSceneReady(previousActiveTabIdRef.current)
+    ? previousActiveTabIdRef.current
+    : lastPresentedTabIdRef.current;
   const pendingTransition: SceneTransition | null = activeSceneChanged
     && navigationMotion === 'pointer'
+    && resolvedOutgoingTabId !== activeRenderedSceneId
     ? {
-        outgoingTabId: previousActiveTabIdRef.current,
+        outgoingTabId: resolvedOutgoingTabId,
         incomingTabId: activeRenderedSceneId,
-        phase: (!activeRenderedSceneId || readySceneIdsRef.current.has(activeRenderedSceneId))
+        phase: isSceneReady(activeRenderedSceneId)
           ? 'preparing'
           : 'holding',
       }
@@ -599,19 +610,34 @@ function useSceneTransition(activeRenderedSceneId: RenderedSceneId | null,
     const previousActiveTabId = previousActiveTabIdRef.current;
     previousActiveTabIdRef.current = activeRenderedSceneId;
 
+    if (isSceneReady(previousActiveTabId)) {
+      lastPresentedTabIdRef.current = previousActiveTabId;
+    }
+
     if (previousActiveTabId === activeRenderedSceneId) {
+      if (isSceneReady(activeRenderedSceneId)) {
+        lastPresentedTabIdRef.current = activeRenderedSceneId;
+      }
       return;
     }
 
-    if (navigationMotion !== 'pointer') {
+    const nextOutgoingTabId = isSceneReady(previousActiveTabId)
+      ? previousActiveTabId
+      : lastPresentedTabIdRef.current;
+
+    if (isSceneReady(activeRenderedSceneId)) {
+      lastPresentedTabIdRef.current = activeRenderedSceneId;
+    }
+
+    if (navigationMotion !== 'pointer' || nextOutgoingTabId === activeRenderedSceneId) {
       setTransition(null);
       return;
     }
 
     setTransition({
-      outgoingTabId: previousActiveTabId,
+      outgoingTabId: nextOutgoingTabId,
       incomingTabId: activeRenderedSceneId,
-      phase: (!activeRenderedSceneId || readySceneIdsRef.current.has(activeRenderedSceneId)) ? 'preparing' : 'holding',
+      phase: isSceneReady(activeRenderedSceneId) ? 'preparing' : 'holding',
     });
   }, [activeRenderedSceneId, navigationMotion, navigationSequence]);
 
@@ -623,12 +649,16 @@ function useSceneTransition(activeRenderedSceneId: RenderedSceneId | null,
       return;
     }
 
+    if (transition.incomingTabId === activeRenderedSceneId) {
+      lastPresentedTabIdRef.current = transition.incomingTabId;
+    }
+
     setTransition(current => (
       current?.incomingTabId === transition.incomingTabId
         ? { ...current, phase: 'preparing' }
         : current
     ));
-  }, [readyVersion, transition]);
+  }, [activeRenderedSceneId, readyVersion, transition]);
 
   useEffect(() => {
     if (transition?.phase !== 'preparing') return;

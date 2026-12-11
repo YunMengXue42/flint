@@ -5129,6 +5129,22 @@ impl DaemonKernelManager {
         Ok(q.push_steering(text, images))
     }
 
+    /// Atomically submit a mid-turn steering directive only while the active turn is still
+    /// accepting steering. Returns `Ok(None)` if the turn is already closing or idle.
+    pub fn try_steer_turn(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Vec<Value>,
+    ) -> Result<Option<String>, String> {
+        let q = self
+            .queues
+            .get(session_id)
+            .ok_or_else(|| format!("kernel session `{session_id}` is not open"))?;
+        self.touch_session(session_id);
+        Ok(q.try_push_steering(text, images))
+    }
+
     pub fn queue_follow_up(
         &self,
         session_id: &str,

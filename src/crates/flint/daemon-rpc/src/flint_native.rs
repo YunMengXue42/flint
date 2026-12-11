@@ -5997,7 +5997,7 @@ async fn send_message_to_unified_worker(
             .filter(|s| !s.is_empty())
         {
             if rt.acp_bridge.is_session_running(session_id) {
-                let _ = rt
+                let delivered = rt
                     .acp_bridge
                     .steer_session(
                         &rt.workspaces,
@@ -6007,18 +6007,34 @@ async fn send_message_to_unified_worker(
                         view.worktree_path.as_deref(),
                         trimmed_content,
                     )
-                    .await;
+                    .await
+                    .map_err(|err| format!("Failed to steer ACP worker {trimmed_id}: {err}"))?;
+                if !delivered {
+                    return Ok(None);
+                }
+            } else if mode.eq_ignore_ascii_case("steer") {
+                return Ok(None);
             }
         } else if rt.kernel.has_session(session_id) {
             let res = if mode.eq_ignore_ascii_case("follow_up") {
                 rt.kernel
                     .queue_follow_up(session_id, trimmed_content.to_string(), Vec::new())
+                    .map(Some)
             } else {
-                rt.kernel
-                    .steer_turn(session_id, trimmed_content.to_string(), Vec::new())
+                match rt
+                    .kernel
+                    .try_steer_turn(session_id, trimmed_content.to_string(), Vec::new())
+                {
+                    Ok(Some(id)) => Ok(Some(id)),
+                    Ok(None) => rt
+                        .kernel
+                        .queue_follow_up(session_id, trimmed_content.to_string(), Vec::new())
+                        .map(Some),
+                    Err(err) => Err(err),
+                }
             };
             if let Err(err) = res {
-                log::warn!("Worker {trimmed_id} kernel {mode} warning: {err}");
+                return Err(format!("Failed to {mode} kernel worker {trimmed_id}: {err}"));
             }
         }
     }

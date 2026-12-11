@@ -8,15 +8,28 @@ use crate::config::unwrap_request;
 use crate::DaemonRouter;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static LOCAL_FILE_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn local_write_guard(path: &Path) -> Arc<Mutex<()>> {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let locks = LOCAL_FILE_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 const DEFAULT_TREE_MAX_DEPTH: usize = 8;
 const HARD_MAX_TREE_DEPTH: usize = 50;
@@ -1118,6 +1131,8 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::create_dir_all(parent)
         .map_err(|err| format!("Failed to create directory '{}': {err}", parent.display()))?;
 
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1127,7 +1142,14 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp_path = parent.join(tmp_name);
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
@@ -1141,6 +1163,15 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         ));
     }
 
+    if let Some(perms) = existing_perms {
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+        #[cfg(not(unix))]
+        let _ = perms;
+    }
+
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
@@ -1150,6 +1181,45 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn atomic_write_bytes_checked(
+    path: &Path,
+    bytes: &[u8],
+    expected_hash: Option<&str>,
+) -> Result<(), String> {
+    let lock = local_write_guard(path);
+    let _write_guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(expected) = expected_hash {
+        match fs::read(path) {
+            Ok(existing) => {
+                if expected.is_empty() {
+                    return Err(
+                        "FILE_CONFLICT: File already exists; refresh before replacing it".into(),
+                    );
+                }
+                let actual = format!("{:x}", Sha256::digest(&existing));
+                if actual != expected {
+                    return Err(
+                        "FILE_CONFLICT: File changed after it was read; refresh before saving"
+                            .into(),
+                    );
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !expected.is_empty() {
+                    return Err("FILE_CONFLICT: File was removed after it was read".into());
+                }
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Failed to inspect '{}' before writing: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    atomic_write_bytes(path, bytes)
 }
 
 fn is_symlink_metadata(link_metadata: &fs::Metadata) -> bool {
@@ -2494,10 +2564,14 @@ fn register_filesystem_at(
         let content = get_str(req, &["content"])
             .ok_or_else(|| "Missing 'content' parameter".to_string())?
             .to_string();
+        let expected_hash =
+            get_str(req, &["expectedHash", "expected_hash"]).map(str::to_string);
 
-        tokio::task::spawn_blocking(move || atomic_write_bytes(&resolved, content.as_bytes()))
-            .await
-            .map_err(|err| format!("Write file task failed: {err}"))??;
+        tokio::task::spawn_blocking(move || {
+            atomic_write_bytes_checked(&resolved, content.as_bytes(), expected_hash.as_deref())
+        })
+        .await
+        .map_err(|err| format!("Write file task failed: {err}"))??;
         Ok(Value::Null)
     });
 
@@ -3930,5 +4004,29 @@ mod tests {
             )
             .await;
         assert!(missing_root.error.is_some());
+    }
+
+    #[test]
+    fn atomic_write_bytes_checked_enforces_expected_hash_cas() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("notes.review.json");
+
+        // Creating with expectedHash="" succeeds when absent, conflicts once created.
+        atomic_write_bytes_checked(&target, b"v1", Some("")).unwrap();
+        let err_exists = atomic_write_bytes_checked(&target, b"v2", Some("")).unwrap_err();
+        assert!(err_exists.contains("FILE_CONFLICT"));
+
+        // Matching SHA-256 succeeds; stale SHA-256 conflicts and preserves v2.
+        let v1_hash = format!("{:x}", Sha256::digest(b"v1"));
+        atomic_write_bytes_checked(&target, b"v2", Some(&v1_hash)).unwrap();
+        let err_stale = atomic_write_bytes_checked(&target, b"v3", Some(&v1_hash)).unwrap_err();
+        assert!(err_stale.contains("FILE_CONFLICT"));
+        assert_eq!(fs::read(&target).unwrap(), b"v2");
+
+        // Non-empty expectedHash on a deleted file conflicts.
+        let missing = dir.path().join("removed.review.json");
+        let err_removed =
+            atomic_write_bytes_checked(&missing, b"v1", Some(&v1_hash)).unwrap_err();
+        assert!(err_removed.contains("FILE_CONFLICT"));
     }
 }

@@ -1186,6 +1186,41 @@ const AGENT_CANVAS_SNAPSHOT_MAX = 24;
 const agentScopeSnapshots = new Map<string, CanvasStoreState>();
 const agentSnapshotLruOrder: string[] = [];
 
+function canvasStateHasDirtyTabs(state: Pick<CanvasStoreState, 'primaryGroup' | 'secondaryGroup' | 'tertiaryGroup'>): boolean {
+  return (
+    state.primaryGroup.tabs.some(tab => tab.isDirty)
+    || state.secondaryGroup.tabs.some(tab => tab.isDirty)
+    || state.tertiaryGroup.tabs.some(tab => tab.isDirty)
+  );
+}
+
+export function hasDirtyCanvasTabs(): boolean {
+  if (canvasStateHasDirtyTabs(useAgentCanvasStore.getState())) return true;
+  if (canvasStateHasDirtyTabs(useGitCanvasStore.getState())) return true;
+  for (const snapshot of agentScopeSnapshots.values()) {
+    if (canvasStateHasDirtyTabs(snapshot)) return true;
+  }
+  return false;
+}
+
+const handleCanvasBeforeUnload = (event: BeforeUnloadEvent): void => {
+  if (!hasDirtyCanvasTabs()) return;
+  event.preventDefault();
+  event.returnValue = '';
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleCanvasBeforeUnload);
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', handleCanvasBeforeUnload);
+    }
+  });
+}
+
 function normalizeAgentScopeKey(id: string | null | undefined): string {
   return id ?? '__none__';
 }

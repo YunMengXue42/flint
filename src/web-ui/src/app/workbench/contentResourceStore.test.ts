@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { contentResourceIdentity, useContentResourceStore } from './contentResourceStore';
+import { contentResourceIdentity, hasDirtyContentResources, useContentResourceStore } from './contentResourceStore';
 import type { PanelContent } from '@/shared/types/panelContent';
 
 const scope = { surfaceId: 'local', workspacePath: '/project' };
@@ -107,6 +107,16 @@ describe('content resource ownership', () => {
     const data = useContentResourceStore.getState().resources[id].content.data;
     expect(data.jumpToRange).toBeUndefined();
     expect(data).toMatchObject({ jumpToLine: 9, jumpToColumn: 3 });
+  });
+
+  it('tracks dirty content resources for app quit/unload protection', () => {
+    const store = useContentResourceStore.getState();
+    const id = store.open(file(), scope);
+    expect(hasDirtyContentResources()).toBe(false);
+    store.update(id, { isDirty: true });
+    expect(hasDirtyContentResources()).toBe(true);
+    store.update(id, { isDirty: false });
+    expect(hasDirtyContentResources()).toBe(false);
   });
 
 });

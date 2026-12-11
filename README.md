@@ -101,10 +101,11 @@ Run from the repository root:
 corepack enable
 pnpm install --frozen-lockfile
 npm --prefix src/apps/electron install --no-package-lock
+node src/crates/flint/spark-runtime/src/builtin/assets/ppt-live/build-openbitfun.mjs
 cargo build --locked -p flint-daemon-rpc --bin flint-daemon
 ```
 
-> `src/apps/electron` is a standalone Electron package; the root `pnpm install` does not install Electron itself.
+> `src/apps/electron` is a standalone Electron package; the root `pnpm install` does not install Electron itself. You can also run `node src/apps/electron/build-daemon.mjs --stage` to generate embedded Spark assets and build/stage the release daemon in one step.
 
 ### 2. Launch the desktop in development mode
 
