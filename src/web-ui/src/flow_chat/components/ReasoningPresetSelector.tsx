@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import { Card, OverflowText, Portal, Tooltip } from '@openbitfun/ui';
+import { OverflowText, Portal, Tooltip } from '@openbitfun/ui';
 import { effortVisualsStore } from '@/infrastructure/appearance/preferences/effortVisualsStore';
 import { useI18n } from '@/infrastructure/i18n';
 import { RetainedMountBoundary } from '@/shared/presence';
@@ -9,10 +9,11 @@ import type { ReasoningCatalogProjection } from '@/infrastructure/config/types';
 import { usePrismSuite } from '@/features/prism-suite/usePrismSuite';
 import { getModelSelectorAnchor, getModelSelectorDropdownLayout } from './modelSelectorDropdownPosition';
 import {
-  presetDisplayLabel, reasoningEffortPaint, reasoningSelectionLabel, reasoningSliderChoices, reasoningSliderValue,
-  resolveReasoningPresetChoice,
+  presetDisplayLabel, reasoningEffortGlyphLevel, reasoningEffortHeatLevel, reasoningEffortPaint, reasoningSelectionLabel,
+  reasoningSliderChoices, reasoningSliderValue, resolveReasoningPresetChoice,
 } from './reasoningPresetPresentation';
 import { useComposerEffort } from './composer/ComposerEffortSurface';
+import { EffortRingGlyph } from './EffortRingGlyph';
 import { ReasoningEffortSlider } from './ReasoningEffortSlider';
 import './ReasoningPresetSelector.scss';
 
@@ -57,6 +58,9 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
   const owner = useRef(Symbol());
   const stop = Math.max(0, choices.findIndex(choice => choice.value === reasoningSliderValue(selected)));
   const { position: fraction, band } = reasoningEffortPaint(choices, stop);
+  const heatLevel = reasoningEffortHeatLevel(choices, stop);
+  const baseGlyphLevel = reasoningEffortGlyphLevel(choices, stop);
+  const glyphLevel = heatLevel === 5 ? 'max' : baseGlyphLevel;
   const visible = choices.length > 0;
   useLayoutEffect(() => {
     feedback?.select(owner.current, visible ? { position: fraction, band } : null);
@@ -80,14 +84,34 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
     if (!open) return;
     const updatePosition = () => {
       const menu = menuRef.current;
-      if (!triggerRef.current || !menu) return;
+      const trigger = triggerRef.current;
+      if (!trigger || !menu) return;
+      const composerEl = trigger.closest('.openbitfun-chat-input__box');
+      const composerRect = composerEl?.getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      const maxWidth = composerRect && composerRect.width > 0
+        ? Math.max(180, Math.floor(composerRect.width))
+        : undefined;
+      const measuredWidth = maxWidth ? Math.min(menu.offsetWidth, maxWidth) : menu.offsetWidth;
       // Opening transforms scale the painted rect, not the final layout box.
       const layout = getModelSelectorDropdownLayout(
-        getModelSelectorAnchor(triggerRef.current), { width: menu.offsetWidth, height: menu.scrollHeight },
-        dropdownPlacement, { width: window.innerWidth, height: window.innerHeight },
+        getModelSelectorAnchor(trigger), { width: measuredWidth, height: menu.scrollHeight },
+        dropdownPlacement, { width: window.innerWidth, height: window.innerHeight }, 'center',
       );
+
+      let left = Number.parseFloat(layout.style.left);
+      if (composerRect && composerRect.width > 0) {
+        const triggerCenter = triggerRect.left + triggerRect.width / 2;
+        const idealLeft = triggerCenter - measuredWidth / 2;
+        const minLeft = Math.max(8, composerRect.left);
+        const maxLeft = Math.max(minLeft, Math.min(window.innerWidth - 8, composerRect.right) - measuredWidth);
+        left = Math.round(Math.max(minLeft, Math.min(maxLeft, idealLeft)));
+      }
+
       setMenuStyle({
         ...layout.style,
+        left: `${left}px`,
+        ...(maxWidth ? { maxWidth: `${maxWidth}px` } : {}),
         overflowY: menu.scrollHeight > Number.parseFloat(layout.style.maxHeight) ? 'auto' : undefined,
       });
       setResolvedPlacement(layout.placement);
@@ -167,7 +191,10 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
           <span aria-hidden="true" className="openbitfun-reasoning-preset-selector__meter" data-effort-band={band}
             data-effort-fluid={fluidVisuals ? 'true' : 'false'}
             style={{ '--meter-fill': `${fraction * 100}%` } as React.CSSProperties}>
-            {choices.slice(0, 7).map((choice, i) => <i key={choice.value} data-lit={i <= Math.round(fraction * (Math.min(7, choices.length) - 1))} />)}
+            <EffortRingGlyph level={glyphLevel} size={14} animate={false} />
+            <span className="openbitfun-reasoning-preset-selector__meter-stops" hidden>
+              {choices.slice(0, 7).map((choice, i) => <i key={choice.value} data-lit={i <= Math.round(fraction * (Math.min(7, choices.length) - 1))} />)}
+            </span>
           </span>
           {showLabel && (
             <OverflowText className="openbitfun-reasoning-preset-selector__trigger-label">{statusLabel}</OverflowText>
@@ -204,7 +231,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
             aria-label={t('reasoningSelector.title')}
             data-testid="chat-reasoning-preset-selector-menu"
           >
-            <Card appearance="raised" radius="lg">
+            <div className="openbitfun-reasoning-preset-selector__sheet">
               <ReasoningEffortSlider
                 options={choices}
                 value={reasoningSliderValue(selected)}
@@ -216,7 +243,7 @@ export const ReasoningPresetSelector: React.FC<ReasoningPresetSelectorProps> = (
                 sliderRef={sliderRef}
                 onSelect={value => { void select(value); }}
               />
-            </Card>
+            </div>
           </div>
         </Portal>
       </RetainedMountBoundary>

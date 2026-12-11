@@ -1,315 +1,286 @@
-// The first and last stops are inset by half a label cell. The same grid
-// drives the hit test, dots and captions, including at fractional widths.
+// 1:1 port of Tern's `.pk-level` single-row thinking-effort pill slider (MIT, Stencil Labs).
+// WebGL `flux()` shader and glow run exclusively while the popover is open;
+// closing the popover immediately tears down the WebGL context and animations (0fps idle).
 .openbitfun-effort-slider {
   box-sizing: border-box;
-  container: effort-slider / inline-size;
-  --effort-progress: var(--effort-position, var(--effort-fill));
-  --effort-glass: var(--openbitfun-color-content-on-dark);
-  --effort-depth: var(--openbitfun-color-content-on-light);
-  --effort-cap: 10px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-inline-size: 0;
   inline-size: 100%;
-  padding: var(--openbitfun-space-2);
+  height: 44px;
+  padding: 0 12px 0 14px;
+  --effort-ratio: var(--effort-position-ratio, var(--effort-fill-ratio, 0));
+  --effort-track-h: 26px;
+  --effort-track-r: 13px;
+  --effort-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   color: var(--openbitfun-color-content-primary);
   font-family: var(--openbitfun-type-label-md-font-family);
   user-select: none;
 
-  &__header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--openbitfun-space-2);
-    text-align: start;
-    font-size: var(--openbitfun-type-label-md-font-size);
-    font-weight: var(--openbitfun-type-label-selected-font-weight);
-  }
-
-  &__source {
-    margin-inline-end: auto;
-    padding-inline: var(--openbitfun-space-1);
-    color: var(--openbitfun-color-content-secondary);
-    font-size: var(--openbitfun-type-label-xs-font-size);
-    font-weight: var(--openbitfun-type-body-sm-font-weight);
+  &__sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
     white-space: nowrap;
+    border: 0;
   }
 
-  &__value {
-    max-inline-size: 55%;
-    padding-inline: var(--openbitfun-space-2);
-    border-radius: var(--openbitfun-radius-pill);
-    color: var(--openbitfun-color-content-primary);
-    background: var(--openbitfun-color-action-neutral-surface-hover);
-    font-size: var(--openbitfun-type-label-sm-font-size);
-  }
-
-  &__rail,
-  &__labels {
-    display: grid;
-    grid-template-columns: repeat(var(--effort-count), minmax(0, 1fr));
+  &__lead {
+    flex: none;
+    display: inline-flex;
     align-items: center;
+    justify-content: center;
+    color: var(--openbitfun-color-content-muted);
+  }
+
+  &__lead-ico {
+    width: 16px;
+    height: 16px;
+    display: block;
   }
 
   &__rail {
     position: relative;
-    height: max(36px, var(--openbitfun-control-height-md));
-    border-radius: 9999px;
-    cursor: grab;
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    height: var(--effort-track-h);
+    border-radius: 999px;
+    cursor: pointer;
     touch-action: none;
 
-    &:active { cursor: grabbing; }
-    &:focus-visible { outline: 2px solid var(--openbitfun-color-focus-ring); }
+    &:active {
+      cursor: grabbing;
+    }
+
+    &:focus-visible {
+      outline: none;
+    }
+
+    &:focus-visible .openbitfun-effort-slider__track {
+      outline: 2px solid var(--openbitfun-color-focus-ring);
+      outline-offset: 2px;
+    }
+
+    [data-keyboard-open='false'] &:focus-visible .openbitfun-effort-slider__track {
+      outline: none;
+    }
   }
 
-  &__track,
-  &__handle-lane {
-    position: absolute;
-    inset-inline: calc(50% / var(--effort-count));
-    top: 50%;
-    pointer-events: none;
-  }
-
-  // The cap extends past the first/last stop. Pointer geometry and the dot
-  // grid still run center-to-center; even Auto has a small pool of liquid.
   &__track {
-    box-sizing: border-box;
-    inset-inline: calc(50% / var(--effort-count) - var(--effort-cap));
-    padding-inline: var(--effort-cap);
-    height: calc(2 * var(--effort-cap));
-    transform: translateY(-50%);
-    overflow: hidden;
-    border-radius: 9999px;
-    background: color-mix(in oklab, var(--openbitfun-color-surface-panel) 83%, var(--effort-depth));
-    box-shadow: inset 0 1px 3px color-mix(in srgb, var(--effort-depth) 34%, transparent),
-      inset 0 0 0 1px var(--openbitfun-color-border-subtle),
-      0 1px 0 color-mix(in srgb, var(--effort-glass) 18%, transparent);
+    position: relative;
+    flex: 1;
+    inline-size: 100%;
+    height: var(--effort-track-h);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 7%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--openbitfun-color-content-primary) 9%, transparent);
+    pointer-events: none;
+
+    :where([data-color-scheme='dark']) & {
+      background: rgb(255 255 255 / 6%);
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 7%);
+    }
+  }
+
+  &__fill,
+  &__glow {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    min-inline-size: var(--effort-track-h);
+    inline-size: calc(var(--effort-track-h) + (100% - var(--effort-track-h)) * var(--effort-ratio));
+    border-radius: 999px;
+    transition: inline-size 0.26s var(--effort-ease-out);
+  }
+
+  &[data-dragging] &__rail {
+    cursor: grabbing;
+  }
+
+  &[data-dragging] &__fill,
+  &[data-dragging] &__glow {
+    transition: none;
   }
 
   &__fill {
-    display: block;
-    position: relative;
     overflow: hidden;
-    margin-inline-start: calc(-1 * var(--effort-cap));
-    inline-size: calc(var(--effort-progress) + 2 * var(--effort-cap));
-    height: 100%;
-    border-radius: inherit;
-    background-image: linear-gradient(180deg,
-      color-mix(in srgb, var(--effort-glass) 26%, transparent), transparent 50%,
-      color-mix(in srgb, var(--effort-depth) 23%, transparent)), var(--effort-spectrum);
-    background-size: 100% 100%, 100% 100%;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--effort-glass) 28%, transparent);
+    background: linear-gradient(90deg, var(--effort-flux-start), var(--effort-flux-end));
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+  }
 
-    // A glossy meniscus and a tiled diagonal caustic. One tile of travel
-    // makes the current continuous without a visible reset at either end.
-    &::before, &::after { content: ''; position: absolute; }
-    &::before {
-      inset: 1px 3px 52%;
-      border-radius: inherit;
-      background: linear-gradient(var(--effort-glass), transparent);
-      opacity: .45;
-    }
-    &::after {
-      inset: 0 -72px 0 0;
-      background-image: radial-gradient(ellipse at 40% -95%, transparent 66%,
-        color-mix(in srgb, var(--effort-glass) 42%, transparent) 73%, transparent 80%),
-        linear-gradient(117deg, transparent 28%, color-mix(in srgb, var(--effort-glass) 26%, transparent) 43%,
-        transparent 55%);
-      background-size: 72px 100%;
-    }
+  &__flux {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+
+  &__glow {
+    opacity: 0;
+    pointer-events: none;
+    transition: inline-size 0.26s var(--effort-ease-out), opacity 0.25s ease;
+  }
+
+  &[data-heat='3'] &__glow {
+    opacity: 1;
+    box-shadow: 0 0 10px rgb(146 104 247 / 45%);
+  }
+
+  &[data-heat='4'] &__glow {
+    opacity: 1;
+    box-shadow: 0 0 14px 1px rgb(232 65 143 / 55%);
+  }
+
+  &[data-heat='5'] &__glow {
+    opacity: 1;
+    box-shadow:
+      0 0 18px 2px rgb(255 160 60 / 65%),
+      0 0 6px rgb(240 68 26 / 80%);
+  }
+
+  &__ticks {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
   }
 
   &__tick {
-    position: relative;
-    justify-self: center;
-    width: 4px;
-    height: 4px;
+    position: absolute;
+    bottom: 4px;
+    inset-inline-start: calc(var(--effort-track-r) + (100% - var(--effort-track-h)) * var(--tick-ratio, 0));
+    width: 3px;
+    height: 3px;
+    margin-inline-start: -1.5px;
     border-radius: 50%;
-    background: var(--openbitfun-color-content-muted);
-    box-shadow: 0 1px 1px color-mix(in srgb, var(--effort-glass) 32%, transparent);
-    pointer-events: none;
+    background: color-mix(in srgb, var(--openbitfun-color-content-primary) 28%, transparent);
 
     &[data-filled='true'] {
-      background: var(--effort-glass);
-      box-shadow: 0 0 4px var(--effort-glass);
+      background: rgb(255 255 255 / 55%);
+    }
+
+    &.is-mid {
+      display: none;
     }
   }
 
-  &__handle {
-    box-sizing: border-box;
-    display: grid;
-    place-items: center;
+  // Exact Tern `.pk-lv-chip`: centered frosted pill with 12px ring + lowercase mono text.
+  &__chip {
     position: absolute;
-    inset-inline-start: var(--effort-progress);
-    width: 14px;
-    height: 24px;
-    translate: -50% -50%;
-    border: 1px solid var(--effort-glass);
-    border-radius: 9999px;
-    background: linear-gradient(150deg, var(--effort-glass),
-      color-mix(in srgb, var(--effort-glass) 73%, var(--effort-b)) 46%,
-      color-mix(in srgb, var(--effort-glass) 38%, var(--effort-c)));
-    box-shadow: inset 0 -2px 3px color-mix(in srgb, var(--effort-b) 53%, transparent),
-      0 1px 3px color-mix(in srgb, var(--effort-depth) 50%, transparent);
+    left: 50%;
+    top: 50%;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 18px;
+    padding: 0 9px 0 5px;
+    border-radius: 999px;
+    background: rgb(22 22 28 / 64%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 18%),
+      inset 0 1px 0 rgb(255 255 255 / 10%);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    white-space: nowrap;
 
-    &::before {
-      content: '';
-      position: absolute;
-      inset: -2px;
-      border-radius: inherit;
-      box-shadow: 0 0 7px 1px var(--effort-c);
-      opacity: .52;
-    }
-    &::after {
-      content: '';
-      width: 3px;
-      height: 8px;
-      border-radius: inherit;
-      background: var(--effort-b);
-      opacity: .72;
+    :where([data-color-scheme='dark']) & {
+      background: rgb(11 11 15 / 42%);
     }
   }
-  &:dir(rtl) &__handle { translate: 50% -50%; }
-  &[data-crystal] &__handle::after {
-    width: 6px;
-    height: 8px;
-    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+
+  &__chip-name {
+    display: inline-flex;
+    align-items: center;
+    height: 100%;
+    font-family: var(--openbitfun-font-mono, ui-monospace, 'Cascadia Mono', 'Consolas', monospace);
+    font-size: 11.5px;
+    line-height: 1;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: lowercase;
+    color: #ffffff;
   }
 
-  &__labels button {
-    min-inline-size: 0;
-    min-block-size: var(--openbitfun-space-6);
-    padding: 0;
-    border: 0;
-    border-radius: var(--openbitfun-radius-sm);
-    background: transparent;
-    color: var(--openbitfun-color-content-secondary);
-    font: inherit;
-    font-size: var(--openbitfun-type-label-sm-font-size);
-    text-align: center;
-    cursor: pointer;
-
-    &[aria-pressed='true'] {
-      color: var(--openbitfun-color-content-primary);
-      font-weight: var(--openbitfun-type-label-selected-font-weight);
-    }
-
-    &:hover:not(:disabled) { background: var(--openbitfun-color-action-neutral-surface-hover); }
-  }
-
-  // Reserve more of a dense rail for its stops. Long provider names can
-  // still fade in their cell; previewing a stop shows its name in the badge.
-  &:has(&__labels > :nth-child(7)) { padding-inline: var(--openbitfun-space-1); }
-
-  @container effort-slider (max-width: 20rem) {
-    &__labels:has(> :nth-child(7)) button {
-      font-size: var(--openbitfun-type-label-xs-font-size);
-    }
+  &__chip-note {
+    margin-inline-start: -2px;
+    font-size: 11px;
+    line-height: 1;
+    color: rgb(255 255 255 / 60%);
   }
 
   &__hint {
     display: none;
-    text-align: end;
-    color: var(--openbitfun-color-content-secondary);
-    font-size: var(--openbitfun-type-label-sm-font-size);
   }
 
-  &:has(&__rail:focus-visible) &__hint { display: block; }
-  &[data-disabled='true'] { opacity: 0.6; }
+  &[data-disabled='true'] { opacity: 0.5; }
   &[data-disabled='true'] :is(&__rail, button) { cursor: default; }
 
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    &__fill::after { animation: flint-effort-ribbon 2.8s linear infinite; }
-    &__handle { transition: transform 120ms ease-out; }
-    &__handle::before { animation: flint-effort-halo 2.6s ease-in-out infinite alternate; }
-    &[data-dragging] &__handle { transform: scale(1.12); }
-
-    &__track::after {
-      content: '';
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      opacity: 0;
-      background: linear-gradient(112deg, transparent 26%, var(--effort-glass) 50%, transparent 74%);
+    &__chip-name {
+      animation: flint-effort-chip-morph 280ms var(--effort-ease-out);
     }
-    @each $beat in a, b {
-      &[data-sweep='#{$beat}'] &__track::after { animation: flint-effort-rail-#{$beat} 480ms ease-out; }
-      @at-root {
-        @keyframes flint-effort-rail-#{$beat} {
-          from { transform: translateX(-85%); opacity: 0; }
-          30% { opacity: .65; }
-          to { transform: translateX(85%); opacity: 0; }
-        }
+
+    &:not([data-disabled='true']) {
+      &[data-heat='3'] .openbitfun-effort-slider__glow {
+        animation: flint-effort-glow-breathe 2.4s ease-in-out infinite alternate;
       }
-    }
-    &[data-disabled='true'] &__fill::after,
-    &[data-disabled='true'] &__handle::before { animation-play-state: paused; }
-  }
 
-  &[data-effort-fluid='false'] {
-    --effort-cap: 5px;
-
-    .openbitfun-effort-slider__track {
-      height: 6px;
-      background: var(--openbitfun-color-border-default);
-      box-shadow: none;
-    }
-
-    .openbitfun-effort-slider__track::after {
-      display: none;
-    }
-
-    .openbitfun-effort-slider__fill {
-      background-image: none;
-      background-color: var(--openbitfun-color-accent-primary);
-      box-shadow: none;
-      animation: none;
-
-      &::before,
-      &::after {
-        display: none;
+      &[data-heat='4'] .openbitfun-effort-slider__glow {
+        animation: flint-effort-glow-breathe 1.4s ease-in-out infinite alternate;
       }
-    }
 
-    .openbitfun-effort-slider__tick {
-      box-shadow: none;
-      &[data-filled='true'] {
-        background: var(--openbitfun-color-surface-elevated);
-        box-shadow: none;
-      }
-    }
-
-    .openbitfun-effort-slider__handle {
-      width: 14px;
-      height: 14px;
-      border: 2px solid var(--openbitfun-color-accent-primary);
-      background: var(--openbitfun-color-surface-elevated);
-      box-shadow: var(--openbitfun-shadow-sm);
-
-      &::before,
-      &::after {
-        display: none;
+      &[data-heat='5'] .openbitfun-effort-slider__glow {
+        animation: flint-effort-glow-flicker 0.32s steps(2) infinite alternate;
       }
     }
   }
 
   @media (forced-colors: active) {
-    &__track, &__tick, &__fill, &__handle { forced-color-adjust: none; box-shadow: none; }
+    &__track, &__tick, &__fill, &__glow, &__chip { forced-color-adjust: none; box-shadow: none; }
     &__track { background: Canvas; outline: 1px solid GrayText; outline-offset: -1px; }
+    &__glow { display: none; }
     &__tick { background: GrayText; }
     &__fill { background: Highlight; }
-    &__tick[data-filled='true'] { background: HighlightText; box-shadow: none; }
-    &__handle { border: 2px solid Highlight; background: Canvas; }
-    &__fill::before, &__fill::after, &__handle::before { display: none; }
-    &__handle::after { background: CanvasText; }
-    &__value { border: 1px solid CanvasText; }
-    &__rail:focus-visible { outline-color: Highlight; }
+    &__tick[data-filled='true'] { background: HighlightText; }
+    &__chip { background: Canvas; border: 1px solid CanvasText; }
+    &__chip-name { color: CanvasText; }
+    &__rail:focus-visible .openbitfun-effort-slider__track { outline-color: Highlight; }
   }
 }
 
-@keyframes flint-effort-ribbon {
-  from { transform: translateX(-72px); }
-  to { transform: translateX(0); }
+// Matches Tern `-stencil-text-effect: morph; duration: 280ms; offset: 0 6px; blur: 3px`.
+@keyframes flint-effort-chip-morph {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
 }
-@keyframes flint-effort-halo {
-  from { opacity: .34; }
-  to { opacity: .78; }
+
+@keyframes flint-effort-glow-breathe {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+
+@keyframes flint-effort-glow-flicker {
+  from { opacity: 0.7; }
+  to { opacity: 1; }
 }

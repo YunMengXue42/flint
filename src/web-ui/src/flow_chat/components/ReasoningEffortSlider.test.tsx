@@ -178,4 +178,40 @@ describe('ReasoningEffortSlider', () => {
     const presetCss = readFileSync(resolve(here, 'ReasoningPresetSelector.scss'), 'utf8');
     expect(presetCss).not.toMatch(/animation\s*:[^;]*infinite/);
   });
+
+  it('maps Tern heat ramp, circular glyph, and gates flux canvas on active state', () => {
+    const semanticOptions = [
+      { value: 'auto', label: 'Auto', meaning: 'auto' as const },
+      { value: 'preset:low', label: 'Low', meaning: 'low' as const },
+      { value: 'preset:medium', label: 'Medium', meaning: 'medium' as const },
+      { value: 'preset:high', label: 'High', meaning: 'high' as const },
+      { value: 'preset:xhigh', label: 'XHigh', meaning: 'xhigh' as const },
+      { value: 'preset:max', label: 'Max', meaning: 'max' as const },
+    ];
+    act(() => root.render(
+      <ReasoningEffortSlider options={semanticOptions} value="preset:max" valueLabel="Max" title="Reasoning effort" onSelect={onSelect} />,
+    ));
+    const slider = host.querySelector<HTMLElement>('.openbitfun-effort-slider')!;
+    expect(slider.dataset.heat).toBe('5');
+    expect(slider.querySelector('.flint-effort-ring')?.getAttribute('data-level')).toBe('max');
+    expect(slider.querySelector('.openbitfun-effort-slider__chip-name')?.textContent).toBe('Max');
+    expect(slider.querySelector('canvas.openbitfun-effort-slider__flux')).not.toBeNull();
+
+    // Closing the popover (disabled=true) or toggling off fluid visuals tears down the flux canvas immediately.
+    act(() => root.render(
+      <ReasoningEffortSlider options={semanticOptions} value="preset:max" valueLabel="Max" title="Reasoning effort" disabled onSelect={onSelect} />,
+    ));
+    expect(host.querySelector('canvas.openbitfun-effort-slider__flux')).toBeNull();
+
+    // Even when composer lighting (`effortVisuals`) is off, the open popover still
+    // keeps its ephemeral Tern flux canvas alive, and tears it down on close (`disabled`).
+    act(() => {
+      effortVisualsStore.getState().setEnabled(false);
+      root.render(
+        <ReasoningEffortSlider options={semanticOptions} value="preset:high" valueLabel="High" title="Reasoning effort" onSelect={onSelect} />,
+      );
+    });
+    expect(host.querySelector<HTMLElement>('.openbitfun-effort-slider')?.dataset.heat).toBe('3');
+    expect(host.querySelector('canvas.openbitfun-effort-slider__flux')).not.toBeNull();
+  });
 });

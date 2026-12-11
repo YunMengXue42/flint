@@ -1,0 +1,124 @@
+.flint-effort-ring {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  --ring-fire: #f0441a;
+  --ring-fire-hi: #ffc24a;
+  --ring-track: color-mix(in srgb, var(--openbitfun-color-content-primary) 18%, transparent);
+  --ring-arc: var(--openbitfun-color-content-secondary);
+
+  &[data-level='minimal'] { --ring-arc: var(--openbitfun-color-content-muted); }
+  &[data-level='low'] { --ring-arc: #168bd0; }
+  &[data-level='medium'] { --ring-arc: #4a8cff; }
+  &[data-level='high'] { --ring-arc: #7c5cf6; }
+  &[data-level='xhigh'] { --ring-arc: #e8418f; }
+  &[data-level='max'] { --ring-arc: #f0441a; }
+
+  &.is-on-dark {
+    --ring-track: rgb(255 255 255 / 28%);
+    --ring-arc: #ffffff;
+  }
+
+  &__svg {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    display: block;
+  }
+
+  .lo { stop-color: var(--ring-fire); }
+  .hi { stop-color: var(--ring-fire-hi); }
+
+  .track,
+  .arc,
+  .blaze {
+    fill: none;
+    stroke-width: 2;
+  }
+
+  .track {
+    stroke: var(--ring-track);
+    transition: opacity 0.25s ease;
+  }
+
+  .arc {
+    stroke: var(--ring-arc);
+    stroke-linecap: round;
+    transition:
+      stroke-dasharray 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+      stroke 0.25s ease,
+      opacity 0.25s ease;
+  }
+
+  &.is-unknown .track {
+    stroke-dasharray: 1.6 1.7;
+  }
+
+  .blaze {
+    stroke-width: 2.2;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+  }
+
+  .crown {
+    opacity: 0;
+    transform: scale(0.7, 0.2);
+    transform-origin: 8px 8px;
+    transition:
+      opacity 0.28s ease,
+      transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ember {
+    fill: #ffe08a;
+    opacity: 0;
+    transform: scale(0.3);
+    transform-origin: 8px 11px;
+    transition:
+      opacity 0.28s ease 0.08s,
+      transform 0.4s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+  }
+
+  &[data-level='max'] {
+    .blaze,
+    .crown,
+    .ember {
+      opacity: 1;
+      transform: none;
+    }
+
+    .track,
+    .arc {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    &.is-animated[data-level='max'] .crown {
+      animation: flint-effort-ring-flame 1.4s ease-in-out 0.35s infinite;
+    }
+
+    &.is-animated[data-level='max'] .ember {
+      animation: flint-effort-ring-ember 0.9s ease-in-out 0.35s infinite alternate;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .track { stroke: GrayText; }
+    .arc, .blaze { stroke: Highlight; }
+    .crown { fill: Highlight; }
+    .ember { fill: HighlightText; }
+  }
+}
+
+@keyframes flint-effort-ring-flame {
+  0%, 100% { transform: none; }
+  30% { transform: scale(0.96, 1.08); }
+  55% { transform: scale(1.03, 0.93); }
+  80% { transform: scale(0.98, 1.04); }
+}
+
+@keyframes flint-effort-ring-ember {
+  from { transform: none; opacity: 1; }
+  to { transform: scale(0.8, 1.12); opacity: 0.7; }
+}

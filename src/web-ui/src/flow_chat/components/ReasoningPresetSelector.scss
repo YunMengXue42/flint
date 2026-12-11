@@ -12,14 +12,20 @@
     height: 18px;
     padding: 0;
     border: none;
-    border-radius: var(--openbitfun-radius-sm);
+    border-radius: 8px;
     background: transparent;
     color: var(--openbitfun-color-content-secondary);
     cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
 
     &:hover:not(:disabled),
     &[aria-expanded='true'] {
       background: var(--openbitfun-color-action-neutral-surface-hover);
+      color: var(--openbitfun-color-content-primary);
+    }
+
+    &:active:not(:disabled) {
+      transform: scale(0.97);
     }
 
     &:focus-visible { outline: 2px solid var(--openbitfun-color-focus-ring); }
@@ -33,77 +39,35 @@
     width: auto;
     min-inline-size: 0;
     max-inline-size: 100%;
-    padding-inline: var(--openbitfun-space-1);
+    gap: 6px;
+    padding-inline: 8px;
   }
 
   &__meter {
     position: relative;
-    display: inline-grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
+    display: inline-flex;
     align-items: center;
-    justify-items: center;
-    box-sizing: border-box;
+    justify-content: center;
     flex: none;
-    inline-size: 18px;
-    block-size: 10px;
-    padding-inline: 3px;
-    overflow: hidden;
-    border-radius: 9999px;
-    background: var(--openbitfun-color-border-default);
-    box-shadow: inset 0 1px 2px var(--openbitfun-color-overlay-scrim);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset-block: 0;
-      inset-inline-start: 0;
-      inline-size: max(7px, var(--meter-fill));
-      border-radius: inherit;
-      background-image: linear-gradient(color-mix(in srgb, var(--openbitfun-color-content-on-dark) 48%, transparent),
-        transparent 56%), var(--effort-spectrum);
-      background-size: 100% 100%, 100% 100%;
-    }
-
-    > i {
-      position: relative;
-      inline-size: 2px;
-      max-inline-size: 100%;
-      block-size: 3px;
-      border-radius: 9999px;
-      background: var(--openbitfun-color-content-muted);
-      &[data-lit='true'] { background: var(--openbitfun-color-content-on-dark); }
-    }
-
-    &[data-effort-fluid='false'] {
-      box-shadow: none;
-      &::before {
-        background-image: none;
-        background-color: var(--openbitfun-color-accent-primary);
-        animation: none;
-      }
-    }
-
-    @media (forced-colors: active) {
-      forced-color-adjust: none;
-      background: Canvas;
-      outline: 1px solid GrayText;
-      &::before { background: Highlight; }
-      > i { background: GrayText; }
-      > i[data-lit='true'] { background: HighlightText; }
-    }
+    inline-size: 14px;
+    block-size: 14px;
+    overflow: visible;
   }
-  &[data-openbitfun-presentation='label'] &__meter { inline-size: 26px; block-size: 12px; }
 
-  &[data-openbitfun-presentation='label'] &__trigger { gap: var(--openbitfun-space-1); }
+  &__meter-stops {
+    display: none;
+  }
 
   &__trigger-label {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
     font-size: var(--openbitfun-type-flow-control-font-size);
     font-weight: var(--openbitfun-type-body-sm-font-weight);
   }
 
   &__menu {
-    inline-size: min(21rem, calc(100vw - var(--openbitfun-space-4)));
+    inline-size: min(18.5rem, calc(100vw - var(--openbitfun-space-4)));
     transform-origin: center top;
     &[data-placement='top'] { transform-origin: center bottom; }
     &[data-open='false'] {
@@ -113,13 +77,40 @@
 
     @media (prefers-reduced-motion: no-preference) {
       &:not([data-keyboard-open='true']) {
-        transition: opacity 100ms ease-out, transform 100ms ease-out;
+        transition: opacity 120ms ease-out, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 
-        &[data-open='false'] { transform: scale(0.985); }
+        &[data-open='false'] { transform: scale(0.97) translateY(3px); }
         &[data-open='true'] {
-          @starting-style { opacity: 0; transform: scale(0.985); }
+          @starting-style { opacity: 0; transform: scale(0.97) translateY(3px); }
         }
       }
+    }
+  }
+
+  // Tern-style translucent glass pill sheet wrapping the 44px `.pk-level` row.
+  &__sheet {
+    border-radius: 22px;
+    overflow: visible;
+    background: rgb(250 250 252 / 88%);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    backdrop-filter: blur(22px) saturate(1.4);
+    box-shadow:
+      inset 0 0 0 1px rgb(0 0 0 / 8%),
+      inset 0 1px 0 rgb(255 255 255 / 72%),
+      0 14px 36px -10px rgb(0 0 0 / 22%);
+
+    :where([data-color-scheme='dark']) & {
+      background: rgb(24 24 30 / 84%);
+      box-shadow:
+        inset 0 0 0 1px rgb(255 255 255 / 10%),
+        inset 0 1px 0 rgb(255 255 255 / 8%),
+        0 18px 44px -10px rgb(0 0 0 / 70%);
+    }
+
+    @media (forced-colors: active) {
+      background: Canvas;
+      box-shadow: none;
+      border: 1px solid CanvasText;
     }
   }
 }

@@ -1,43 +1,52 @@
-// One material for the portal rail, meter and composer. Resolve from the active
-// theme in each host rather than sampling the OS theme or passing colors in JS.
+// One material for the effort meter, popover, and composer surface.
+// Palette aligned with Tern's 0..5 heat ramp (slate -> sky -> blue -> violet -> magenta -> fire).
 [data-effort-band] {
-  --effort-a: var(--openbitfun-color-identity-project-cyan);
-  --effort-b: var(--openbitfun-color-identity-project-blue);
-  --effort-c: color-mix(in oklab, var(--effort-a) 70%, var(--openbitfun-color-content-on-dark));
+  --effort-a: #7e8594;
+  --effort-b: #949ba9;
+  --effort-c: color-mix(in oklab, var(--effort-b) 70%, var(--openbitfun-color-content-on-dark));
   --effort-d: var(--effort-a);
-  --effort-energy: .48;
-  --effort-spectrum: repeating-linear-gradient(104deg,
-    var(--effort-a) 0%, var(--effort-b) 11%, var(--effort-c) 22%, var(--effort-d) 33%, var(--effort-a) 42%);
+  --effort-energy: .36;
+  --effort-spectrum: linear-gradient(90deg, var(--effort-a), var(--effort-b));
 
   &[data-effort-band='low'] {
-    --effort-c: var(--openbitfun-color-identity-project-cyan);
-    --effort-d: var(--openbitfun-color-identity-project-green);
-    --effort-energy: .57;
+    --effort-a: #0a6fae;
+    --effort-b: #168bd0;
+    --effort-c: #38bdf8;
+    --effort-d: #168bd0;
+    --effort-energy: .55;
   }
 
   &[data-effort-band='medium'] {
-    --effort-b: var(--openbitfun-color-identity-project-blue);
-    --effort-c: var(--openbitfun-color-identity-project-purple);
-    --effort-d: color-mix(in oklab, var(--effort-c) 64%, var(--openbitfun-color-content-on-dark));
-    --effort-energy: .73;
+    --effort-a: #2f5fe6;
+    --effort-b: #4a8cff;
+    --effort-c: #60a5fa;
+    --effort-d: #4a8cff;
+    --effort-energy: .70;
   }
 
   &[data-effort-band='high'] {
-    --effort-a: var(--openbitfun-color-identity-project-blue);
-    --effort-b: var(--openbitfun-color-identity-project-purple);
-    --effort-c: var(--openbitfun-color-identity-project-pink);
-    --effort-d: color-mix(in oklch, var(--effort-c) 65%, var(--effort-b));
-    --effort-energy: .85;
+    --effort-a: #5546e8;
+    --effort-b: #9268f7;
+    --effort-c: #a78bfa;
+    --effort-d: #9268f7;
+    --effort-energy: .84;
   }
 
-  &:is([data-effort-band='xhigh'], [data-effort-band='max']) {
-    --effort-b: var(--openbitfun-color-identity-project-purple);
-    --effort-c: var(--openbitfun-color-identity-project-pink);
-    --effort-d: var(--openbitfun-color-identity-project-yellow);
-    --effort-energy: .94;
+  &[data-effort-band='xhigh'] {
+    --effort-a: #8d34d4;
+    --effort-b: #e8418f;
+    --effort-c: #f472b6;
+    --effort-d: #e8418f;
+    --effort-energy: .92;
   }
 
-  &[data-effort-band='max'] { --effort-energy: 1; }
+  &[data-effort-band='max'] {
+    --effort-a: #f0441a;
+    --effort-b: #ffc24a;
+    --effort-c: #fb923c;
+    --effort-d: #ffc24a;
+    --effort-energy: 1;
+  }
 }
 
 // Note: Do NOT animate background-position on always-mounted effort surfaces.

@@ -348,9 +348,9 @@
     .openbitfun-reasoning-preset-selector[data-openbitfun-presentation='label']
       .openbitfun-reasoning-preset-selector__trigger {
       width: auto;
-      height: 20px;
-      padding-inline: 2px;
-      border-radius: var(--openbitfun-radius-sm);
+      height: var(--openbitfun-control-chat-composer-control-height);
+      padding-inline: 7px;
+      border-radius: 8px;
     }
 
     .openbitfun-chat-input__voice-control.icon-btn {

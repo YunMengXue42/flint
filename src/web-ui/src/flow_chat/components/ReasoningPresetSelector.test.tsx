@@ -367,4 +367,50 @@ describe('ReasoningPresetSelector', () => {
     expect(document.body.querySelector('[data-testid="chat-reasoning-preset-selector-menu"]')
       ?.getAttribute('aria-hidden')).toBe('true');
   });
+
+  it('clamps the popover horizontally within the composer box in split-pane layouts', async () => {
+    const composer = document.createElement('div');
+    composer.className = 'openbitfun-chat-input__box';
+    container.appendChild(composer);
+    const splitRoot = createRoot(composer);
+    vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({
+      left: 180, right: 640, top: 700, bottom: 820, width: 460, height: 120,
+      x: 180, y: 700, toJSON: () => ({}),
+    });
+
+    await act(async () => {
+      splitRoot.render(
+        <ReasoningPresetSelector
+          projection={{
+            status: 'known',
+            presets: [
+              { id: 'low', label: 'Low', order: 10, source: 'models_dev', actions: [{ type: 'effort', value: 'low' }] },
+              { id: 'high', label: 'High', order: 20, source: 'models_dev', actions: [{ type: 'effort', value: 'high' }] },
+            ],
+          }}
+          selectedPreset="high"
+          onSelect={vi.fn()}
+        />,
+      );
+    });
+
+    const trigger = composer.querySelector<HTMLButtonElement>('[data-testid="chat-reasoning-preset-selector-btn"]')!;
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      left: 530, right: 590, top: 780, bottom: 804, width: 60, height: 24,
+      x: 530, y: 780, toJSON: () => ({}),
+    });
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 296 });
+
+    try {
+      await act(async () => { trigger.click(); });
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="chat-reasoning-preset-selector-menu"]')!;
+      const left = Number.parseFloat(menu.style.left);
+      expect(left).toBeGreaterThanOrEqual(180);
+      expect(left + 296).toBeLessThanOrEqual(640);
+    } finally {
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth);
+      act(() => splitRoot.unmount());
+    }
+  });
 });

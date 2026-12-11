@@ -174,6 +174,81 @@ export interface EffortPaint {
   band: typeof effortBands[number];
 }
 
+export type EffortGlyphLevelKey =
+  | 'auto'
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type EffortHeatLevel = 0 | 1 | 2 | 3 | 4 | 5;
+
+const glyphRamp: readonly EffortGlyphLevelKey[] = [
+  'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
+];
+
+/** Maps an effort stop to Tern's circular ring glyph rung (`auto`, `off`, `minimal`..`max`). */
+export function reasoningEffortGlyphLevel(
+  options: readonly EffortStop[], stop: number,
+): EffortGlyphLevelKey {
+  const last = options.length - 1;
+  const bounded = Math.max(0, Math.min(stop, last));
+  const position = last > 0 ? bounded / last : 0;
+  const option = options[Math.round(bounded)];
+  switch (option?.meaning) {
+    case 'auto': case 'adaptive': case 'on': return 'auto';
+    case 'off': return 'off';
+    case 'minimal': return 'minimal';
+    case 'low': return 'low';
+    case 'medium': return 'medium';
+    case 'high': return 'high';
+    case 'xhigh': return 'xhigh';
+    case 'max': return 'max';
+    default:
+      return option?.value === 'auto'
+        ? 'auto'
+        : glyphRamp[Math.round(position * (glyphRamp.length - 1))];
+  }
+}
+
+/** Maps an effort stop to Tern's 0..5 flux heat ladder by its position on the
+ * ladder: off/auto stays still slate (0), active stops heat up through sky (1),
+ * blue (2), violet (3), magenta (4), and fire with sparks (5) on the top step. */
+export function reasoningEffortHeatLevel(
+  options: readonly EffortStop[], stop: number,
+): EffortHeatLevel {
+  const last = options.length - 1;
+  const bounded = Math.max(0, Math.min(stop, last));
+  const idx = Math.round(bounded);
+  const option = options[idx];
+  const isZero = (item: EffortStop | undefined) =>
+    item?.meaning === 'auto'
+    || item?.meaning === 'adaptive'
+    || item?.meaning === 'on'
+    || item?.meaning === 'off'
+    || item?.value === 'auto';
+  if (isZero(option)) return 0;
+
+  const activeIndices: number[] = [];
+  for (let i = 0; i < options.length; i += 1) {
+    if (!isZero(options[i])) activeIndices.push(i);
+  }
+  const activeRank = activeIndices.indexOf(idx);
+  const activeCount = activeIndices.length;
+  if (activeRank < 0 || activeCount <= 0) return 0;
+  if (activeCount === 1) return 3;
+  // Top active step always ignites to heat 5 (fire + sparks), matching Tern's pk-level ladder.
+  if (activeRank === activeCount - 1) return 5;
+  if (activeCount === 4) {
+    return ([1, 2, 3, 5] as const)[activeRank];
+  }
+  const scaled = 1 + (activeRank / (activeCount - 1)) * 4;
+  return Math.max(1, Math.min(4, Math.round(scaled))) as EffortHeatLevel;
+}
+
 /** Named levels keep their material even in sparse catalogs (e.g. High without
  * Max). For opaque provider presets, use their ordered place on this rail. */
 export function reasoningEffortPaint(
