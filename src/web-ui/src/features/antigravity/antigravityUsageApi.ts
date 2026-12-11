@@ -390,3 +390,66 @@ export function summarizeAccountUsage(
     message: usage.message,
   };
 }
+
+export interface UsageStatusNotice {
+  text: string;
+  tone: 'danger' | 'muted';
+  title?: string;
+}
+
+export function formatUsageStatusNotice(
+  summary: AccountUsageSummary | null | undefined,
+  mode: 'compact' | 'detailed',
+): UsageStatusNotice {
+  if (!summary) {
+    return {
+      text: mode === 'compact' ? '暂无缓存额度' : '暂无本地额度缓存（可点右侧单号查额度）',
+      tone: 'muted',
+    };
+  }
+  switch (summary.status) {
+    case 'signed_out':
+      return {
+        text: '凭据失效 · 需重登',
+        tone: 'danger',
+        ...(summary.message ? { title: summary.message } : {}),
+      };
+    case 'unsupported':
+      return {
+        text: mode === 'compact'
+          ? '账号暂不支持配额'
+          : (summary.message ?? '该账号暂不支持查询 5h / 7d 配额'),
+        tone: 'muted',
+        ...(summary.message ? { title: summary.message } : {}),
+      };
+    case 'update_required':
+      return {
+        text: mode === 'compact'
+          ? '需升级 agy CLI'
+          : (summary.message ?? '请将 agy 升级至 1.5.22 或更高版本以查看配额'),
+        tone: 'muted',
+        ...(summary.message ? { title: summary.message } : {}),
+      };
+    case 'cli_missing':
+      return {
+        text: mode === 'compact'
+          ? '未检测到 agy CLI'
+          : (summary.message ?? '未找到 Antigravity CLI (agy)'),
+        tone: 'muted',
+        ...(summary.message ? { title: summary.message } : {}),
+      };
+    case 'unavailable':
+      return {
+        text: mode === 'compact'
+          ? '配额获取失败 · 可重试'
+          : (summary.message ?? '读取 Antigravity 配额失败，点击刷新重试'),
+        tone: 'muted',
+        ...(summary.message ? { title: summary.message } : {}),
+      };
+    default:
+      return {
+        text: mode === 'compact' ? '暂无缓存额度' : '暂无本地额度缓存（可点右侧单号查额度）',
+        tone: 'muted',
+      };
+  }
+}

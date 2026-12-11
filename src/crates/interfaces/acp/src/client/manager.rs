@@ -275,6 +275,7 @@ pub struct AcpClientService {
     openbitfun_session_permission_modes: DashMap<String, AcpClientPermissionMode>,
     openbitfun_to_remote_session_id: DashMap<String, String>,
     session_launch_overrides: DashMap<String, AcpSessionLaunchOverrides>,
+    session_model_fallback_allowed: DashMap<String, ()>,
     session_antigravity_account_ids: DashMap<String, String>,
     extra_mcp_servers: RwLock<Vec<AcpExtraStdioMcpServer>>,
     workspace_http_mcp_resolver: RwLock<Option<WorkspaceHttpMcpResolver>>,
@@ -688,6 +689,7 @@ impl AcpClientService {
             openbitfun_session_permission_modes: DashMap::new(),
             openbitfun_to_remote_session_id: DashMap::new(),
             session_launch_overrides: DashMap::new(),
+            session_model_fallback_allowed: DashMap::new(),
             session_antigravity_account_ids: DashMap::new(),
             extra_mcp_servers: RwLock::new(Vec::new()),
             workspace_http_mcp_resolver: RwLock::new(None),
@@ -1228,6 +1230,8 @@ impl AcpClientService {
                 continue;
             }
             let (live_model, live_thought) = snapshot_live_session_model_and_thought(&client);
+            self.session_model_fallback_allowed
+                .insert(session_id.clone(), ());
             self.update_session_launch_preferences(&session_id, live_model, live_thought);
             client.detached_after_stop.store(true, Ordering::Release);
             self.stop_connection_instance(&client, RetireReason::AccountSwitch)
@@ -1368,6 +1372,8 @@ impl AcpClientService {
                     .as_ref()
                     .is_some_and(|meta| meta.turn_count > 0 || meta.message_count > 0);
 
+                self.session_model_fallback_allowed
+                    .insert(openbitfun_session_id.to_string(), ());
                 self.update_session_launch_preferences(
                     openbitfun_session_id,
                     preserved_model.clone(),
@@ -1393,6 +1399,8 @@ impl AcpClientService {
                 switched = true;
             }
         } else if switched {
+            self.session_model_fallback_allowed
+                .insert(openbitfun_session_id.to_string(), ());
             self.update_session_launch_preferences(openbitfun_session_id, live_model, live_thought);
         }
 
@@ -1634,12 +1642,30 @@ impl AcpClientService {
             return super::model_catalog::list_omp_models(&config).await;
         }
 
+        let active_account_id = if client_id == antigravity::ID {
+            self.antigravity_auth.active_account_id(&config).await.ok()
+        } else {
+            None
+        };
+        let cache_key = client_model_catalog_cache_key(client_id, active_account_id.as_deref());
+
         // The Antigravity catalog belongs to the live session/login, so it is
         // learned from published sessions below and served from that cache.
         let mut models = std::collections::BTreeMap::new();
         for client in self.clients.iter() {
             if client.client_id != client_id || client.remote_connection_id.is_some() {
                 continue;
+            }
+            if client_id == antigravity::ID {
+                if let Some(target_account) = active_account_id.as_deref() {
+                    if client
+                        .antigravity_account_id
+                        .get()
+                        .is_some_and(|running| running != target_account)
+                    {
+                        continue;
+                    }
+                }
             }
             for session in &client.sessions {
                 if let Some(options) = session.metadata.borrow().as_ref() {
@@ -1653,11 +1679,11 @@ impl AcpClientService {
         }
         let live: Vec<super::AcpSessionModelOption> = models.into_values().collect();
         if !live.is_empty() {
-            self.save_cached_client_models(client_id, &live);
+            self.save_cached_client_models(&cache_key, &live);
             return Ok(live);
         }
 
-        let cached = self.load_cached_client_models(client_id);
+        let cached = self.load_cached_client_models(&cache_key);
         if !cached.is_empty() {
             return Ok(cached);
         }
@@ -3908,6 +3934,13 @@ impl AcpClientService {
             fast_mode: None,
         };
         if !overrides.is_empty() {
+            if record.turn_count > 0
+                || record.message_count > 0
+                || super::session_persistence::read_seed_history_context_pending(custom)
+            {
+                self.session_model_fallback_allowed
+                    .insert(openbitfun_session_id.to_string(), ());
+            }
             // The saved session selection wins over assistant/workspace launch defaults.
             self.update_session_launch_preferences(openbitfun_session_id, overrides.model_id.clone(), overrides.reasoning_preset.clone());
             self.register_session_launch_overrides_default(openbitfun_session_id, overrides);
@@ -4128,6 +4161,14 @@ impl AcpClientService {
         let has_prior_turns = record
             .as_ref()
             .is_some_and(|meta| meta.turn_count > 0 || meta.message_count > 0);
+        let has_persisted_seed_pending = record
+            .as_ref()
+            .and_then(|meta| meta.custom_metadata.as_ref())
+            .is_some_and(super::session_persistence::read_seed_history_context_pending);
+        if has_prior_turns || has_persisted_seed_pending {
+            self.session_model_fallback_allowed
+                .insert(openbitfun_session_id.to_string(), ());
+        }
         let has_history_gap = record
             .as_ref()
             .is_some_and(AcpSessionPersistence::has_history_gap);
@@ -4292,6 +4333,8 @@ impl AcpClientService {
                                     },
                                 );
                             }
+                            self.session_model_fallback_allowed
+                                .insert(openbitfun_session_id.to_string(), ());
                             recovered_from_missing_remote = true;
                             last_resume_error = Some(error.to_string());
                             retried_strategy = Some(AcpRemoteSessionStrategy::New);
@@ -4538,7 +4581,16 @@ impl AcpClientService {
         drain_pending_session_metadata_updates(session, true).await?;
 
         let mut model_error = None;
+        let mut model_fell_back = false;
+        let mut reasoning_fell_back = false;
+        let mut fallback_persisted_model = None;
+        let allow_model_fallback =
+            self.session_model_fallback_allowed.contains_key(openbitfun_session_id);
         if strategy == AcpRemoteSessionStrategy::New {
+            let preferred_reasoning = self
+                .session_launch_overrides
+                .get(openbitfun_session_id)
+                .and_then(|entry| entry.reasoning_preset.clone());
             let preferred_model = self
                 .session_launch_overrides
                 .get(openbitfun_session_id)
@@ -4553,16 +4605,45 @@ impl AcpClientService {
                         .map(ToOwned::to_owned)
                 });
             if let Some(model_id) = preferred_model {
-                match session.apply_model(&model_id).await {
+                let target_model_id = resolve_compatible_advertised_model(
+                    &session.model_options(),
+                    &model_id,
+                    preferred_reasoning.as_deref(),
+                );
+                if target_model_id != model_id {
+                    if let Some(mut entry) = self.session_launch_overrides.get_mut(openbitfun_session_id) {
+                        entry.model_id = Some(target_model_id.clone());
+                    }
+                    fallback_persisted_model = Some(target_model_id.clone());
+                }
+                match session.apply_model(&target_model_id).await {
                     Ok(()) => {
                         model_error = match drain_pending_session_metadata_updates(session, false).await {
-                            Ok(_) => session.require_current_model(Some(&model_id)).err(),
+                            Ok(_) => session.require_current_model(Some(&target_model_id)).err(),
                             Err(error) => Some(error),
                         };
                     }
                     Err(error) => {
-                        warn!("Failed to apply default/override model '{model_id}' for ACP session '{openbitfun_session_id}': {error}");
-                        model_error = Some(error);
+                        let current_options = session.model_options();
+                        let has_advertised_models = !current_options.available_models.is_empty()
+                            || current_options
+                                .current_model_id
+                                .as_ref()
+                                .is_some_and(|id| !id.trim().is_empty());
+                        if allow_model_fallback && has_advertised_models {
+                            warn!(
+                                "Preserved ACP model '{target_model_id}' is not supported by active session/account '{openbitfun_session_id}'; falling back to default model {:?}: {error}",
+                                current_options.current_model_id
+                            );
+                            if let Some(mut entry) = self.session_launch_overrides.get_mut(openbitfun_session_id) {
+                                entry.model_id.clone_from(&current_options.current_model_id);
+                            }
+                            fallback_persisted_model = current_options.current_model_id.clone();
+                            model_fell_back = true;
+                        } else {
+                            warn!("Failed to apply default/override model '{target_model_id}' for ACP session '{openbitfun_session_id}': {error}");
+                            model_error = Some(error);
+                        }
                     }
                 }
             }
@@ -4597,7 +4678,23 @@ impl AcpClientService {
             let overrides = self.session_launch_overrides.get(openbitfun_session_id).map(|o| o.clone());
             let error = match overrides {
                 Some(o) if o.model_id.is_some() && model_error.is_some() => model_error,
-                Some(o) if o.reasoning_preset.is_some() => session.apply_initial_thought(o.reasoning_preset.as_deref().unwrap()).await.err(),
+                Some(o) if o.reasoning_preset.is_some() => {
+                    let preset = o.reasoning_preset.as_deref().unwrap();
+                    match session.apply_initial_thought(preset).await {
+                        Ok(()) => None,
+                        Err(err) if allow_model_fallback => {
+                            warn!(
+                                "Preserved ACP reasoning preset '{preset}' is not supported by active model in session '{openbitfun_session_id}'; clearing preset: {err}"
+                            );
+                            if let Some(mut entry) = self.session_launch_overrides.get_mut(openbitfun_session_id) {
+                                entry.reasoning_preset = None;
+                            }
+                            reasoning_fell_back = true;
+                            None
+                        }
+                        Err(err) => Some(err),
+                    }
+                }
                 _ => None,
             };
             // A failed explicit draft setting must not fall through into a paid
@@ -4719,9 +4816,24 @@ impl AcpClientService {
         }
         let options = session.publish_metadata();
         if client.remote_connection_id.is_none() && !options.available_models.is_empty() {
-            self.save_cached_client_models(&client.client_id, &options.available_models);
+            let cache_key = client_model_catalog_cache_key(
+                &client.client_id,
+                client.antigravity_account_id.get().map(String::as_str),
+            );
+            self.save_cached_client_models(&cache_key, &options.available_models);
         }
         if let Some(path) = session_storage_path {
+            if model_fell_back || reasoning_fell_back || fallback_persisted_model.is_some() {
+                let _ = self
+                    .session_persistence
+                    .update_fallback_launch_selection(
+                        path,
+                        openbitfun_session_id,
+                        fallback_persisted_model.as_deref(),
+                        reasoning_fell_back,
+                    )
+                    .await;
+            }
             self.session_persistence
                 .save_options(path, openbitfun_session_id, &options)
                 .await?;
@@ -5586,6 +5698,61 @@ pub(super) fn confirmed_thought(options: &AcpSessionOptions) -> Option<String> {
         }
         None
     })
+}
+
+fn client_model_catalog_cache_key(client_id: &str, account_id: Option<&str>) -> String {
+    if client_id == antigravity::ID {
+        if let Some(account_id) = account_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return format!("{client_id}:{account_id}");
+        }
+    }
+    client_id.to_string()
+}
+
+fn resolve_compatible_advertised_model(
+    options: &AcpSessionOptions,
+    requested_model_id: &str,
+    preferred_reasoning: Option<&str>,
+) -> String {
+    let trimmed = requested_model_id.trim();
+    if trimmed.is_empty() || options.available_models.is_empty() {
+        return trimmed.to_string();
+    }
+    if options.available_models.iter().any(|model| model.id == trimmed) {
+        return trimmed.to_string();
+    }
+    if let Some(preset) = preferred_reasoning
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let candidate = format!("{trimmed}-{}", preset.to_ascii_lowercase());
+        if let Some(found) = options
+            .available_models
+            .iter()
+            .find(|model| model.id == candidate)
+        {
+            return found.id.clone();
+        }
+    }
+    let prefix = format!("{trimmed}-");
+    for suffix in ["high", "medium", "xhigh", "low"] {
+        let candidate = format!("{prefix}{suffix}");
+        if let Some(found) = options
+            .available_models
+            .iter()
+            .find(|model| model.id == candidate)
+        {
+            return found.id.clone();
+        }
+    }
+    if let Some(found) = options
+        .available_models
+        .iter()
+        .find(|model| model.id.starts_with(&prefix))
+    {
+        return found.id.clone();
+    }
+    trimmed.to_string()
 }
 
 fn snapshot_live_session_model_and_thought(
@@ -6545,6 +6712,26 @@ mod tests {
                 name: Some("OpenCode".to_string()),
                 command: "opencode".to_string(),
                 args: Vec::new(),
+                env: HashMap::new(),
+                gemini_dir: None,
+                default_model: None,
+                enabled: true,
+                readonly: false,
+                subagent: Default::default(),
+                permission_mode: AcpClientPermissionMode::Ask,
+            },
+            None,
+        ))
+    }
+
+    pub(super) fn test_antigravity_client_connection(id: &str) -> Arc<AcpClientConnection> {
+        Arc::new(AcpClientConnection::new(
+            id.to_string(),
+            antigravity::ID.to_string(),
+            AcpClientConfig {
+                name: Some("Antigravity".to_string()),
+                command: "agy".to_string(),
+                args: vec!["acp".to_string()],
                 env: HashMap::new(),
                 gemini_dir: None,
                 default_model: None,

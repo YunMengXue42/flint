@@ -1017,7 +1017,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
   }, [acpClientId, isAcpDraft, isAcpSession, loadAcpOptions, sessionId]);
 
   useEffect(() => {
-    if (!isAntigravity || !isAcpSession || isAcpDraft || !sessionId || !isSceneActive) return;
+    if (!isAntigravity || !isAcpSession || !sessionId || !isSceneActive) return;
 
     const handleAccountSwitched = () => {
       acpConnectingRef.current = null;
@@ -1028,7 +1028,7 @@ const ScopedModelSelector: React.FC<ModelSelectorProps & { ownsTarget: () => boo
     return () => {
       window.removeEventListener('openbitfun:antigravity-account-switched', handleAccountSwitched);
     };
-  }, [isAcpDraft, isAcpSession, isAntigravity, isSceneActive, loadAcpOptions, sessionId]);
+  }, [isAcpSession, isAntigravity, isSceneActive, loadAcpOptions, sessionId]);
 
   useDismissibleLayer({
     enabled: dropdownOpen,

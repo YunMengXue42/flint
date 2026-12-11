@@ -12,6 +12,7 @@ import { notificationService } from '@/shared/notification-system';
 import { AntigravityLoginModal } from './AntigravityLoginModal';
 import {
   formatShortResetCountdown,
+  formatUsageStatusNotice,
   summarizeAccountUsage,
   type AccountUsageSummary,
   type CompactQuotaMetric,
@@ -389,15 +390,17 @@ export function AntigravityAccountSwitcherChip({
                                 </span>
                               )}
                             </>
-                          ) : summary?.status === 'signed_out' ? (
-                            <span className="openbitfun-antigravity-chip__quota-status openbitfun-antigravity-chip__quota-status--danger">
-                              凭据失效 · 需重登
-                            </span>
-                          ) : (
-                            <span className="openbitfun-antigravity-chip__quota-status">
-                              暂无缓存额度
-                            </span>
-                          )}
+                          ) : (() => {
+                            const notice = formatUsageStatusNotice(summary, 'compact');
+                            return (
+                              <span
+                                className={`openbitfun-antigravity-chip__quota-status${notice.tone === 'danger' ? ' openbitfun-antigravity-chip__quota-status--danger' : ''}`}
+                                title={notice.title}
+                              >
+                                {notice.text}
+                              </span>
+                            );
+                          })()}
                         </span>
                       )}
                     </span>

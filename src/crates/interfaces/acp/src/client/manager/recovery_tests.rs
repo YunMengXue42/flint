@@ -2671,3 +2671,120 @@ async fn cancelled_prompt_retires_session_owned_acp_connection_for_clean_next_tu
     assert_eq!(reply?, "clean reply");
     Ok(())
 }
+
+#[tokio::test]
+async fn historical_session_falls_back_gracefully_when_saved_model_is_unavailable_after_account_rebind(
+) -> OpenBitFunResult<()> {
+    let mut s = TestSession::new().await?;
+    s.save_client_history(
+        "antigravity",
+        json!({
+            "acpDefaultModelId": "gemini-4-neon",
+            "acpDefaultReasoningPreset": "xhigh",
+            "acpSeedHistoryContextPending": true
+        }),
+    )
+    .await?;
+    s.restart()?;
+    let key = session_client_connection_id("antigravity", CHAT);
+    let client = super::tests::test_antigravity_client_connection(&key);
+    let mut peer = Harness::with_activity(client.activity.clone()).await;
+    *client.connection.write().await = Some(peer.active.connection());
+    *client.agent_capabilities.write().await = Some(AgentCapabilities::new().load_session(true));
+    *client.status.write().await = AcpClientStatus::Running;
+    s.service.clients.insert(key, client);
+
+    let path = s.root.path();
+    let (options, ()) = tokio::join!(
+        s.service.get_session_options(
+            "antigravity",
+            Some(path.display().to_string()),
+            None,
+            Some(path.into()),
+            CHAT.into(),
+        ),
+        async {
+            peer.reply(
+                "session/new",
+                json!({
+                    "result": {
+                        "sessionId": "new-account-session",
+                        "configOptions": [
+                            {
+                                "id": "model",
+                                "name": "Model",
+                                "category": "model",
+                                "type": "select",
+                                "currentValue": "gemini-4-hydrogen-high",
+                                "options": [
+                                    { "value": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)" },
+                                    { "value": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)" }
+                                ]
+                            },
+                            {
+                                "id": "thought_level",
+                                "name": "Thinking",
+                                "category": "thought_level",
+                                "type": "select",
+                                "currentValue": "high",
+                                "options": [
+                                    { "value": "high", "name": "High" },
+                                    { "value": "medium", "name": "Medium" }
+                                ]
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+        }
+    );
+    let options = options?;
+    assert_eq!(
+        options.current_model_id.as_deref(),
+        Some("gemini-4-hydrogen-high")
+    );
+    assert_eq!(options.available_models.len(), 2);
+    assert!(!options.agent_disconnected);
+    let fields = s.selection_fields().await?;
+    assert_eq!(fields["acpDefaultModelId"], "gemini-4-hydrogen-high");
+    assert!(fields.get("acpDefaultReasoningPreset").is_none());
+    Ok(())
+}
+
+#[test]
+fn resolve_compatible_advertised_model_maps_legacy_unsuffixed_id() {
+    let options = AcpSessionOptions {
+        available_models: vec![
+            crate::client::AcpSessionModelOption {
+                id: "gemini-4-neon-low".into(),
+                name: "Gemini 4 Neon (Low)".into(),
+                provider_name: None,
+                description: None,
+                supported_reasoning_efforts: None,
+                context_window: None,
+            },
+            crate::client::AcpSessionModelOption {
+                id: "gemini-4-neon-high".into(),
+                name: "Gemini 4 Neon (High)".into(),
+                provider_name: None,
+                description: None,
+                supported_reasoning_efforts: None,
+                context_window: None,
+            },
+        ],
+        ..AcpSessionOptions::default()
+    };
+    assert_eq!(
+        resolve_compatible_advertised_model(&options, "gemini-4-neon", None),
+        "gemini-4-neon-high"
+    );
+    assert_eq!(
+        resolve_compatible_advertised_model(&options, "gemini-4-neon", Some("low")),
+        "gemini-4-neon-low"
+    );
+    assert_eq!(
+        resolve_compatible_advertised_model(&options, "gemini-4-neon-low", None),
+        "gemini-4-neon-low"
+    );
+}

@@ -1437,6 +1437,43 @@ impl AcpSessionPersistence {
         .await
     }
 
+    pub(super) async fn update_fallback_launch_selection(
+        &self,
+        session_storage_path: &Path,
+        openbitfun_session_id: &str,
+        fallback_model_id: Option<&str>,
+        clear_reasoning_preset: bool,
+    ) -> OpenBitFunResult<()> {
+        let model_id = fallback_model_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        if model_id.is_none() && !clear_reasoning_preset {
+            return Ok(());
+        }
+        self.update_binding(
+            session_storage_path,
+            openbitfun_session_id,
+            false,
+            |metadata| {
+                if let Some(model) = &model_id {
+                    metadata.model_name.clone_from(model);
+                }
+                let custom = custom_fields(metadata);
+                if let Some(model) = &model_id {
+                    custom.insert(CUSTOM_METADATA_DEFAULT_MODEL_ID_KEY.into(), json!(model));
+                }
+                if clear_reasoning_preset {
+                    custom.remove(CUSTOM_METADATA_DEFAULT_REASONING_PRESET_KEY);
+                    custom.remove("acpThoughtLevel");
+                }
+                metadata.touch();
+                Ok(())
+            },
+        )
+        .await
+    }
+
     async fn update_binding(
         &self,
         session_storage_path: &Path,

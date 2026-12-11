@@ -192,6 +192,17 @@ function mergeCachedUsageIntoAccounts(
   });
 }
 
+function maybeAutoProbeActiveUsage(): void {
+  const state = store.getState();
+  if (!isActive() || state.refreshingUsageAccountId) return;
+  const activeId = state.snapshot.activeAccountId;
+  if (!activeId) return;
+  const activeAccount = state.snapshot.accounts.find(account => account.id === activeId);
+  if (!activeAccount || activeAccount.authKind !== 'google_oauth') return;
+  if (activeAccount.usage && activeAccount.usage.status !== 'unavailable') return;
+  void state.refreshAccountUsage(activeId, { force: false });
+}
+
 function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
   const previous = store.getState();
   const mergedAccounts = mergeCachedUsageIntoAccounts(previous.snapshot.accounts, snapshot.accounts);
@@ -224,6 +235,13 @@ function applySnapshot(snapshot: AntigravityAuthSnapshot): void {
     && previous.snapshot.activeAccountId !== nextSnapshot.activeAccountId
   ) {
     notifyAntigravityAccountSwitched(nextSnapshot.activeAccountId);
+    maybeAutoProbeActiveUsage();
+  } else if (
+    previous.signIn
+    && !isSettledSignInPhase(previous.signIn.phase)
+    && signIn?.phase === 'signed_in'
+  ) {
+    maybeAutoProbeActiveUsage();
   }
 
   if (signIn && !isSettledSignInPhase(signIn.phase) && nextSnapshot.status !== 'unavailable') {
@@ -520,6 +538,7 @@ const store = createStore<AntigravityAuthStoreState>((set, get) => ({
       applyAccountList(list);
       set({ switchingAccountId: null });
       notifyAntigravityAccountSwitched(list.activeAccountId ?? accountId);
+      maybeAutoProbeActiveUsage();
       return true;
     } catch (error) {
       const code = errorCodeOf(error);

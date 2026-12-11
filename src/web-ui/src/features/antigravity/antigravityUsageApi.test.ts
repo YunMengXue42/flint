@@ -17,6 +17,7 @@ vi.mock('@/infrastructure/api/service-api/ApiClient', () => ({
 
 import {
   fetchAntigravityUsage,
+  formatUsageStatusNotice,
   getCachedAntigravityUsage,
   invalidateAntigravityUsageCache,
   seedCachedAntigravityUsages,
@@ -123,5 +124,31 @@ describe('antigravityUsageApi', () => {
     expect(summary?.metrics[0].weeklyRemaining).toBe(60);
     expect(summary?.overallTone).toBe('healthy');
     expect(summary?.staleLabel).toBe('3小时前');
+  });
+
+  it('formats actionable status notices for unsupported, unavailable, and signed_out accounts', () => {
+    const unsupported = summarizeAccountUsage({
+      status: 'unsupported',
+      groups: [],
+      checkedAt: '2026-12-12T03:20:00.000Z',
+      cached: true,
+      message: '该账号当前所在地区或资格暂不支持查询 5h / 7d 配额。',
+    });
+    expect(formatUsageStatusNotice(unsupported, 'compact')).toEqual({
+      text: '账号暂不支持配额',
+      tone: 'muted',
+      title: '该账号当前所在地区或资格暂不支持查询 5h / 7d 配额。',
+    });
+    expect(formatUsageStatusNotice(unsupported, 'detailed').text).toContain('不支持');
+
+    const unavailable = summarizeAccountUsage({
+      status: 'unavailable',
+      groups: [],
+      checkedAt: '2026-12-12T03:20:00.000Z',
+      cached: false,
+      message: '读取 Antigravity 配额失败：timeout',
+    });
+    expect(formatUsageStatusNotice(unavailable, 'compact').text).toBe('配额获取失败 · 可重试');
+    expect(formatUsageStatusNotice(null, 'compact').text).toBe('暂无缓存额度');
   });
 });

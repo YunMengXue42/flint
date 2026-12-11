@@ -783,42 +783,90 @@ impl AntigravityAuth {
             return parse_usage_json(&stdout, Some(account_id), account_email, checked_at);
         }
 
-        let stderr_lower = stderr.to_lowercase();
-        if stderr_lower.contains("please sign in") || stderr_lower.contains("not signed in") {
-            return AntigravityUsageSnapshot {
-                status: "signed_out".into(),
-                account_id: Some(account_id),
-                account_email,
-                groups: Vec::new(),
-                checked_at,
-                cached: false,
-                message: Some("请先登录 Google Antigravity 账号以查看配额。".into()),
-            };
-        }
-        if stderr_lower.contains("unexpected argument")
-            || stderr_lower.contains("unknown command")
-            || stderr_lower.contains("unrecognized")
-        {
-            return AntigravityUsageSnapshot {
-                status: "update_required".into(),
-                account_id: Some(account_id),
-                account_email,
-                groups: Vec::new(),
-                checked_at,
-                cached: false,
-                message: Some("请将 agy 升级至 1.5.22 或更高版本以查看 5h / 7d 配额。".into()),
-            };
-        }
+        classify_usage_stderr(&stderr, Some(account_id), account_email, checked_at)
+    }
+}
 
-        AntigravityUsageSnapshot {
-            status: "unavailable".into(),
-            account_id: Some(account_id),
+pub(super) fn classify_usage_stderr(
+    stderr: &str,
+    account_id: Option<String>,
+    account_email: Option<String>,
+    checked_at: String,
+) -> AntigravityUsageSnapshot {
+    let stderr_lower = stderr.to_lowercase();
+    if stderr_lower.contains("please sign in")
+        || stderr_lower.contains("not signed in")
+        || stderr_lower.contains("invalid_grant")
+        || stderr_lower.contains("token expired")
+        || stderr_lower.contains("unauthorized")
+    {
+        return AntigravityUsageSnapshot {
+            status: "signed_out".into(),
+            account_id,
             account_email,
             groups: Vec::new(),
             checked_at,
             cached: false,
-            message: Some("读取 Antigravity 配额失败，点击刷新重试。".into()),
-        }
+            message: Some("当前账号登录凭据已失效，请重新登录。".into()),
+        };
+    }
+    if stderr_lower.contains("eligibility check failed")
+        || stderr_lower.contains("not eligible")
+        || stderr_lower.contains("not currently available in your location")
+    {
+        return AntigravityUsageSnapshot {
+            status: "unsupported".into(),
+            account_id,
+            account_email,
+            groups: Vec::new(),
+            checked_at,
+            cached: false,
+            message: Some(
+                "该账号当前所在地区或资格暂不支持查询 5h / 7d 配额（受限模型仍可对话）。".into(),
+            ),
+        };
+    }
+    if stderr_lower.contains("unexpected argument")
+        || stderr_lower.contains("unknown command")
+        || stderr_lower.contains("unrecognized")
+    {
+        return AntigravityUsageSnapshot {
+            status: "update_required".into(),
+            account_id,
+            account_email,
+            groups: Vec::new(),
+            checked_at,
+            cached: false,
+            message: Some("请将 agy 升级至 1.5.22 或更高版本以查看 5h / 7d 配额。".into()),
+        };
+    }
+
+    let concise_error = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .next_back()
+        .map(|line| line.strip_prefix("Error:").map(str::trim).unwrap_or(line))
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut truncated: String = line.chars().take(120).collect();
+            if line.chars().count() > 120 {
+                truncated.push('…');
+            }
+            truncated
+        });
+
+    AntigravityUsageSnapshot {
+        status: "unavailable".into(),
+        account_id,
+        account_email,
+        groups: Vec::new(),
+        checked_at,
+        cached: false,
+        message: Some(match concise_error {
+            Some(detail) => format!("读取 Antigravity 配额失败：{detail}"),
+            None => "读取 Antigravity 配额失败，点击刷新重试。".into(),
+        }),
     }
 }
 
@@ -922,5 +970,39 @@ mod tests {
             "2026-12-04T01:38:00Z".into(),
         );
         assert_eq!(failed.status, "unavailable");
+    }
+
+    #[test]
+    fn classifies_eligibility_location_and_auth_errors() {
+        let ineligible = classify_usage_stderr(
+            "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n",
+            Some("acct-2".into()),
+            Some("user@gmail.com".into()),
+            "2026-12-12T03:20:00Z".into(),
+        );
+        assert_eq!(ineligible.status, "unsupported");
+        assert!(should_persist_usage_status(&ineligible.status));
+        assert!(ineligible.message.as_deref().unwrap_or("").contains("不支持"));
+
+        let expired = classify_usage_stderr(
+            "Error: oauth2: token expired or invalid_grant",
+            Some("acct-2".into()),
+            None,
+            "2026-12-12T03:20:00Z".into(),
+        );
+        assert_eq!(expired.status, "signed_out");
+
+        let unknown = classify_usage_stderr(
+            "Error: proxy connection refused on 127.0.0.1:7890",
+            Some("acct-2".into()),
+            None,
+            "2026-12-12T03:20:00Z".into(),
+        );
+        assert_eq!(unknown.status, "unavailable");
+        assert!(unknown
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("proxy connection refused"));
     }
 }

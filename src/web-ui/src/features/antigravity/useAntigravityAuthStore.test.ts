@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   switchAccount: vi.fn(),
   removeAccount: vi.fn(),
   setApiKey: vi.fn(),
+  fetchUsage: vi.fn(),
 }));
 
 vi.mock('@/infrastructure/runtime', () => ({
@@ -39,6 +40,11 @@ vi.mock('./antigravityAuthApi', () => ({
   setAntigravityApiKey: apiMocks.setApiKey,
   isAntigravityBackendUnavailable: () => false,
   resetAntigravityAuthBackendAvailability: vi.fn(),
+}));
+
+vi.mock('./antigravityUsageApi', () => ({
+  fetchAntigravityUsage: apiMocks.fetchUsage,
+  seedCachedAntigravityUsages: vi.fn(),
 }));
 
 import {
@@ -84,6 +90,13 @@ describe('useAntigravityAuthStore', () => {
     for (const mock of Object.values(apiMocks)) mock.mockReset();
     apiMocks.isTauriRuntime.mockReturnValue(true);
     apiMocks.fetchStatus.mockResolvedValue(snapshot());
+    apiMocks.fetchUsage.mockResolvedValue({
+      status: 'ok',
+      accountId: 'account-b',
+      groups: [],
+      checkedAt: '2026-11-29T11:00:00.000Z',
+      cached: false,
+    });
   });
 
   it('detects the host sign-in silently on initialize', async () => {
@@ -174,6 +187,12 @@ describe('useAntigravityAuthStore', () => {
     });
     expect(useAntigravityAuthStore.getState().switchingAccountId).toBeNull();
     expect(useAntigravityAuthStore.getState().errorCode).toBeNull();
+    await vi.waitFor(() => {
+      expect(apiMocks.fetchUsage).toHaveBeenCalledWith({
+        accountId: 'account-b',
+        force: false,
+      });
+    });
   });
 
   it('refuses to remove the active account without calling the host', async () => {

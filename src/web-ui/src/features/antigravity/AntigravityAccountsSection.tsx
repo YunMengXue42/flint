@@ -13,7 +13,11 @@ import {
 } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
 import { antigravityErrorKey } from './antigravityErrors';
-import { formatShortResetCountdown, summarizeAccountUsage } from './antigravityUsageApi';
+import {
+  formatShortResetCountdown,
+  formatUsageStatusNotice,
+  summarizeAccountUsage,
+} from './antigravityUsageApi';
 import { AntigravitySignInPanel } from './AntigravitySignInPanel';
 import { useAntigravityAuthStore } from './useAntigravityAuthStore';
 import type { AntigravityAccountRecord, AntigravityAuthKind, AntigravityAuthStatus } from './types';
@@ -245,15 +249,21 @@ export function AntigravityAccountsSection() {
                     </span>
                   )}
                 </>
-              ) : usageSummary?.status === 'signed_out' ? (
-                <span className="openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--danger">
-                  凭据失效 · 需重登
-                </span>
-              ) : (
-                <span className="openbitfun-antigravity-accounts__meta">
-                  暂无本地额度缓存（可点右侧单号查额度）
-                </span>
-              )}
+              ) : (() => {
+                const notice = formatUsageStatusNotice(usageSummary, 'detailed');
+                return notice.tone === 'danger' ? (
+                  <span
+                    className="openbitfun-antigravity-accounts__quota-pill openbitfun-antigravity-accounts__quota-pill--danger"
+                    title={notice.title}
+                  >
+                    {notice.text}
+                  </span>
+                ) : (
+                  <span className="openbitfun-antigravity-accounts__meta" title={notice.title}>
+                    {notice.text}
+                  </span>
+                );
+              })()}
             </div>
           )}
         </div>
