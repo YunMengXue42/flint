@@ -85,17 +85,30 @@ function sameSessionNavSignature(previous: SessionNavSignature, session: Session
 /**
  * Selects only the fields rendered by the sessions navigation.
  *
- * The selector is called for every FlowChatStore notification. It keeps a
- * primitive revision as its result, so stream updates do not rebuild a large
- * joined string merely to discover that the navigation did not change.
+ * The selector is called for every FlowChatStore notification. When a structural
+ * `getNavRevision` counter is provided (e.g. `flowChatStore.getNavStatusRevision`),
+ * pure streaming text updates short-circuit in O(1) without scanning all sessions.
  */
-export function createSessionsNavSelector(): (state: FlowChatState) => number {
+export function createSessionsNavSelector(
+  getNavRevision?: () => number,
+): (state: FlowChatState) => number {
   let activeSessionId: string | null | undefined;
+  let lastNavRevision: number | undefined;
   let orderedSessionIds: string[] = [];
   const signatures = new Map<string, SessionNavSignature>();
   let revision = 0;
 
   return (state: FlowChatState): number => {
+    const nextNavRevision = getNavRevision?.();
+    if (
+      nextNavRevision !== undefined
+      && lastNavRevision !== undefined
+      && nextNavRevision === lastNavRevision
+      && activeSessionId === state.activeSessionId
+    ) {
+      return revision;
+    }
+
     let changed = activeSessionId !== state.activeSessionId
       || orderedSessionIds.length !== state.sessions.size;
     let orderChanged = orderedSessionIds.length !== state.sessions.size;
@@ -120,6 +133,7 @@ export function createSessionsNavSelector(): (state: FlowChatState) => number {
       orderChanged = true;
     }
 
+    lastNavRevision = nextNavRevision;
     if (changed) {
       revision += 1;
       activeSessionId = state.activeSessionId;

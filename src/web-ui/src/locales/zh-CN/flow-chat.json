@@ -831,6 +831,8 @@
     "largePasteCopied": "已复制",
     "largePasteCancel": "取消",
     "largePasteSave": "保存",
+    "largePasteMissingBody": "恢复的草稿包含缺失正文的长粘贴占位符，请重新粘贴或删除占位符后再发送。",
+    "failedCommandSavedToHistory": "命令发送失败；你的新草稿已保留，失败内容已存到输入历史（按 ↑ 可找回）。",
     "messageTooLarge": "消息超过最大长度 {{max}} 个字符（当前 {{count}} 个字符）。",
     "openWorkspaceFolder": "打开工作区文件夹",
     "openWorkspaceFolderFailed": "打开工作区文件夹失败：{{error}}",

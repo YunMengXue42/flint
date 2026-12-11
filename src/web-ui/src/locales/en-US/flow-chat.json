@@ -831,6 +831,8 @@
     "largePasteCopied": "Copied",
     "largePasteCancel": "Cancel",
     "largePasteSave": "Save",
+    "largePasteMissingBody": "Restored draft contains a pasted content placeholder whose original text was not saved. Please re-paste or remove the placeholder before sending.",
+    "failedCommandSavedToHistory": "Command failed; your new draft was preserved and the failed input was saved to input history (press Up arrow to recall).",
     "messageTooLarge": "Message exceeds the maximum length of {{max}} characters ({{count}} provided).",
     "openWorkspaceFolder": "Open workspace folder",
     "openWorkspaceFolderFailed": "Failed to open workspace folder: {{error}}",

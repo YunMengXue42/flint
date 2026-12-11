@@ -148,6 +148,40 @@ describe('DraftPersistenceStore', () => {
     persistence.flush();
     expect(persistence.consumeDraft('item', 'item-9', SURFACE)?.text).toBe('item reply');
   });
+
+  it('persists and rehydrates referenced large pastes alongside draft text', () => {
+    const storage = memoryStorage();
+    const persistence = store({ storage });
+    const placeholder = '[Pasted Content 1200 chars]';
+    const body = 'a'.repeat(1200);
+    persistence.saveDraft('session', 's1', {
+      text: `Please inspect ${placeholder}`,
+      largePastes: { [placeholder]: body },
+    }, SURFACE);
+    persistence.flush();
+
+    const fresh = new DraftPersistenceStore({ storage, debounceMs: 5, now: () => 1_000_000 });
+    const restored = fresh.consumeDraft('session', 's1', SURFACE);
+    expect(restored?.text).toBe(`Please inspect ${placeholder}`);
+    expect(restored?.largePastes).toEqual({ [placeholder]: body });
+  });
+
+  it('counts largePastes toward maxPayloadBytes and rejects oversized payloads cleanly', () => {
+    const storage = memoryStorage();
+    const persistence = store({ storage, maxPayloadBytes: 256 });
+    persistence.saveDraft('session', 's1', { text: 'previous safe draft' }, SURFACE);
+    persistence.flush();
+
+    const placeholder = '[Pasted Content 500 chars]';
+    persistence.saveDraft('session', 's1', {
+      text: placeholder,
+      largePastes: { [placeholder]: 'x'.repeat(500) },
+    }, SURFACE);
+    persistence.flush();
+
+    // Oversized paste is rejected rather than writing a broken placeholder-only draft.
+    expect(persistence.consumeDraft('session', 's1', SURFACE)?.text).toBe('previous safe draft');
+  });
 });
 
 describe('attachDraftFlushListeners', () => {

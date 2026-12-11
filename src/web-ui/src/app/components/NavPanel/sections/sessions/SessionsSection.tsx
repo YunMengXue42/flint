@@ -481,12 +481,17 @@ const SessionsSection: React.FC<SessionsSectionProps> = ({
   const sessionListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const selector = createSessionsNavSelector();
+    if (!isVisible) return;
+    setFlowChatState(flowChatStore.getState());
+    const getNavRevision = typeof flowChatStore.getNavStatusRevision === 'function'
+      ? () => flowChatStore.getNavStatusRevision()
+      : undefined;
+    const selector = createSessionsNavSelector(getNavRevision);
     const unsub = flowChatStore.subscribeSelector(selector, (() => {
       setFlowChatState(flowChatStore.getState());
     }));
     return () => unsub();
-  }, []);
+  }, [isVisible]);
 
   const backgroundSubagentActivityByParent = useMemo(() => {
     const itemsByParent = new Map<string, BackgroundSubagentActivityItem[]>();

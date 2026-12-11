@@ -46,6 +46,8 @@ import { useOrchestrationStore } from '@/core/orchestration/useOrchestrationStor
 import { useSceneStore } from './stores/sceneStore';
 import { selectedSessionTab } from './workbench/scenePaneModel';
 import { isSessionSceneId } from './components/SceneBar/types';
+import { useGlobalSearchStore } from './global-search/globalSearchStore';
+import { GlobalSearchShortcutTrigger } from './global-search/GlobalSearchShortcutTrigger';
 
 const log = createLogger('App');
 
@@ -127,6 +129,13 @@ function App() {
   const appLayoutReadyRef = useRef(false);
   const [interactiveShellReady, setInteractiveShellReady] = useState(false);
   const [appLayoutReady, setAppLayoutReady] = useState(false);
+  const globalSearchOpen = useGlobalSearchStore((state) => state.open);
+  const [globalSearchMounted, setGlobalSearchMounted] = useState(globalSearchOpen);
+  useEffect(() => {
+    if (globalSearchOpen) {
+      setGlobalSearchMounted(true);
+    }
+  }, [globalSearchOpen]);
 
   workspaceLoadingRef.current = workspaceLoading;
 
@@ -701,10 +710,15 @@ function App() {
         <ViewModeProvider defaultMode="coder">
           <SSHRemoteProvider>
             <ToolbarModeProvider>
-              {/* One shell-owned command/search surface for every scene and nav mode. */}
-              <Suspense fallback={null}>
-                <LazyGlobalSearchRoot />
-              </Suspense>
+              {/* One shell-owned command/search surface for every scene and nav mode.
+                  Deferred until first trigger so startup skips loading the capability catalog. */}
+              {globalSearchMounted ? (
+                <Suspense fallback={null}>
+                  <LazyGlobalSearchRoot />
+                </Suspense>
+              ) : (
+                <GlobalSearchShortcutTrigger />
+              )}
 
               {/* Unified app layout with startup/workspace modes */}
               <Suspense fallback={null}>

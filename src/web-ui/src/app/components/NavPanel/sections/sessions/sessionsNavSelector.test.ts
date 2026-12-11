@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { FlowChatState, Session } from '../../../../../flow_chat/types/flow-chat';
 import { createSessionsNavSelector } from './sessionsNavSelector';
 
@@ -48,5 +48,26 @@ describe('createSessionsNavSelector', () => {
     expect(select(state([{ ...first, title: 'Renamed' }, second]))).toBe(2);
     expect(select(state([{ ...first, title: 'Renamed', needsUserAttention: 'ask_user' }, second]))).toBe(3);
     expect(select(state([second, { ...first, title: 'Renamed', needsUserAttention: 'ask_user' }]))).toBe(4);
+  });
+
+  it('short-circuits in O(1) without scanning sessions when nav revision and activeSessionId are unchanged', () => {
+    let navRevision = 10;
+    const select = createSessionsNavSelector(() => navRevision);
+    const first = session();
+    const initialState = state([first], 'session-1');
+    expect(select(initialState)).toBe(1);
+
+    const streamingState = state([first], 'session-1');
+    const valuesSpy = vi.spyOn(streamingState.sessions, 'values');
+    expect(select(streamingState)).toBe(1);
+    expect(valuesSpy).not.toHaveBeenCalled();
+
+    // Active session switch still triggers even if navRevision did not bump.
+    const switchedState = state([first], 'session-2');
+    expect(select(switchedState)).toBe(2);
+
+    // Nav revision bump scans and picks up renamed title.
+    navRevision = 11;
+    expect(select(state([{ ...first, title: 'Updated' }], 'session-2'))).toBe(3);
   });
 });

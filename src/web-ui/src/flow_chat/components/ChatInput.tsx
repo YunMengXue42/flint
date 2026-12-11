@@ -4,7 +4,11 @@ import { getComposerSubmissionText, getImageOnlyPrompt } from './composerSubmiss
 import { useExcerptComposerActions } from '../selection/useExcerptComposerActions';
 import { isConversationExcerpt, formatConversationExcerpt } from '@/shared/utils/conversationExcerpt';
 import { withConversationExcerpts } from '../utils/composerPresentation';
-import { expandLargePastes, pickReferencedLargePastes } from '../utils/largePasteMetadata';
+import {
+  expandLargePastes,
+  findOrphanedLargePastePlaceholders,
+  pickReferencedLargePastes,
+} from '../utils/largePasteMetadata';
 /**
  * Standalone chat input component
  * Separated from bottom bar, supports session-level state awareness
@@ -3423,19 +3427,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     const originalMessage = inputState.value.trim();
     const originalPendingLargePastes = { ...pendingLargePastesRef.current };
+    if (findOrphanedLargePastePlaceholders(originalMessage, originalPendingLargePastes).length > 0) {
+      notificationService.warning(t('input.largePasteMissingBody'), { duration: 6000 });
+      return;
+    }
     const message = expandComposerSpecialTokens(originalMessage);
     const messageCharCount = getCharacterCount(message);
     const question = stripSlashCommand(message, '/btw').trim();
     const imagesForBtw = [...imageContexts];
     if (!admitComposerImages(imagesForBtw)) return;
 
-    // Clear input without adding to main history.
-    dispatchInput({ type: 'CLEAR_VALUE' });
-    clearPendingLargePastes();
-    setQueuedInput(null);
-    setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
-
     if (!question) {
+      dispatchInput({ type: 'CLEAR_VALUE' });
+      clearPendingLargePastes();
+      setQueuedInput(null);
+      setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
       notificationService.warning(t('btw.empty'));
       return;
     }
@@ -3448,10 +3454,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         }),
         { duration: 4000 }
       );
-      replacePendingLargePastes(originalPendingLargePastes);
-      dispatchInput({ type: 'SET_VALUE', payload: originalMessage });
       return;
     }
+
+    const submissionScope = getActiveSurfaceScope();
+    const submissionSessionId = currentSessionId;
+
+    // Clear input without adding to main history.
+    dispatchInput({ type: 'CLEAR_VALUE' });
+    clearPendingLargePastes();
+    setQueuedInput(null);
+    setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+    const clearedRevision = composerMutationRevision(submissionSessionId);
+    const clearedStoredDraft = sessionComposerStore.getState().getDraft(submissionSessionId, submissionScope.surfaceId);
 
     try {
       let imagePayload: Awaited<ReturnType<typeof buildImagePayload>>;
@@ -3467,7 +3482,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
 
       const { childSessionId } = await startBtwThread({
-        parentSessionId: currentSessionId,
+        parentSessionId: submissionSessionId,
         workspacePath: sessionBoundWorkspacePath,
         question,
         imagePayload,
@@ -3475,7 +3490,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       imagesForBtw.forEach(image => removeContext(image.id));
       openBtwSessionInAuxPane({
         childSessionId,
-        parentSessionId: currentSessionId,
+        parentSessionId: submissionSessionId,
         workspacePath: sessionBoundWorkspacePath,
         expand: true,
       });
@@ -3483,11 +3498,32 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     } catch (e) {
       log.error('Failed to start /btw thread', { e });
       const refusal = peerHostRefusalMessage(e, t);
-      if (refusal) notificationService.error(refusal);
-      replacePendingLargePastes(originalPendingLargePastes);
-      dispatchInput({ type: 'SET_VALUE', payload: originalMessage });
+      if (refusal && submissionScope.isCurrent()) notificationService.error(refusal);
+      const composer = sessionComposerStore.getState();
+      const recovery = submissionScope.isCurrent()
+        ? failedSubmissionRecoveryTarget(
+            submissionSessionId,
+            effectiveTargetSessionIdRef.current,
+            clearedRevision,
+            composerMutationRevision(submissionSessionId),
+          )
+        : composer.getDraft(submissionSessionId, submissionScope.surfaceId) === clearedStoredDraft
+          ? 'stored'
+          : 'none';
+      if (recovery === 'current') {
+        replacePendingLargePastes(originalPendingLargePastes);
+        dispatchInput({ type: 'SET_VALUE', payload: originalMessage });
+      } else if (recovery === 'stored') {
+        composer.setPendingLargePastes(submissionSessionId, originalPendingLargePastes, submissionScope.surfaceId);
+        composer.setValue(submissionSessionId, originalMessage, submissionScope.surfaceId);
+      } else {
+        addToHistory(submissionSessionId, originalMessage);
+        if (submissionScope.isCurrent() && !refusal) {
+          notificationService.warning(t('input.failedCommandSavedToHistory'), { duration: 4000 });
+        }
+      }
     }
-  }, [admitComposerImages, clearPendingLargePastes, currentSessionId, derivedState, dispatchInput, expandComposerSpecialTokens, imageContexts, inputState.value, isBtwSession, removeContext, replacePendingLargePastes, sessionBoundWorkspacePath, selectTargetSession, setQueuedInput, t]);
+  }, [addToHistory, admitComposerImages, clearPendingLargePastes, composerMutationRevision, currentSessionId, derivedState, dispatchInput, expandComposerSpecialTokens, imageContexts, inputState.value, isBtwSession, removeContext, replacePendingLargePastes, sessionBoundWorkspacePath, selectTargetSession, setQueuedInput, t]);
 
   const submitManualCompaction = useCallback(async (clearComposer: boolean) => {
     if (!effectiveTargetSessionId || !effectiveTargetSession) {
@@ -3897,6 +3933,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     const reviewScope = getActiveSurfaceScope();
     const targetIsCurrent = () => reviewScope.isCurrent() && isTargetCurrent(effectiveTargetSessionId);
+    let clearedRevision: number | undefined;
+    let clearedStoredDraft: ReturnType<ReturnType<typeof sessionComposerStore.getState>['getDraft']> | undefined;
     try {
       const commandSession = await prepareSessionDraftForCommand(effectiveTargetSession);
       if (!targetIsCurrent()) return;
@@ -3920,7 +3958,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
 
       if (effectiveTargetSessionId) {
-        addToHistory(effectiveTargetSessionId, message);
+        addToHistory(effectiveTargetSessionId, originalComposerValue);
       }
       setHistoryIndex(-1);
       setSavedDraft('');
@@ -3928,6 +3966,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       clearPendingLargePastes();
       setQueuedInput(null);
       setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+      clearedRevision = effectiveTargetSessionId ? composerMutationRevision(effectiveTargetSessionId) : 0;
+      clearedStoredDraft = effectiveTargetSessionId
+        ? sessionComposerStore.getState().getDraft(effectiveTargetSessionId, reviewScope.surfaceId)
+        : undefined;
 
       const launched = await launchPreparedReviewSession({
         parentSessionId: effectiveTargetSessionId,
@@ -3942,13 +3984,32 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         });
       }
     } catch (error) {
-      if (!targetIsCurrent()) return;
       log.error('Failed to trigger Review', {
         error,
         sessionId: effectiveTargetSessionId,
       });
-      replacePendingLargePastes(originalPendingLargePastes);
-      dispatchInput({ type: 'SET_VALUE', payload: originalComposerValue });
+      if (clearedRevision !== undefined) {
+        const composer = sessionComposerStore.getState();
+        const recovery = reviewScope.isCurrent()
+          ? failedSubmissionRecoveryTarget(
+              effectiveTargetSessionId,
+              effectiveTargetSessionIdRef.current,
+              clearedRevision,
+              effectiveTargetSessionId ? composerMutationRevision(effectiveTargetSessionId) : 0,
+            )
+          : effectiveTargetSessionId
+            && composer.getDraft(effectiveTargetSessionId, reviewScope.surfaceId) === clearedStoredDraft
+            ? 'stored'
+            : 'none';
+        if (recovery === 'current') {
+          replacePendingLargePastes(originalPendingLargePastes);
+          dispatchInput({ type: 'SET_VALUE', payload: originalComposerValue });
+        } else if (recovery === 'stored' && effectiveTargetSessionId) {
+          composer.setPendingLargePastes(effectiveTargetSessionId, originalPendingLargePastes, reviewScope.surfaceId);
+          composer.setValue(effectiveTargetSessionId, originalComposerValue, reviewScope.surfaceId);
+        }
+      }
+      if (!reviewScope.isCurrent()) return;
       notificationService.error(
         getDeepReviewLaunchErrorMessage(error, t, t('error.unknown')),
         {
@@ -3963,6 +4024,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     addToHistory,
     canLaunchReview,
     clearPendingLargePastes,
+    composerMutationRevision,
     confirmDeepReviewLaunch,
     currentReviewActivity,
     dispatchInput,
@@ -4841,6 +4903,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       ? composerPresentation
       : null;
     const originalPendingLargePastes = { ...pendingLargePastesRef.current };
+    if (
+      messageOverride === undefined
+      && findOrphanedLargePastePlaceholders(originalMessage, originalPendingLargePastes).length > 0
+    ) {
+      notificationService.warning(t('input.largePasteMissingBody'), { duration: 6000 });
+      return;
+    }
     const expandedMessage = expandComposerSpecialTokens(
       persistedComposerPresentation
         ? composerPresentationToModelText(persistedComposerPresentation)

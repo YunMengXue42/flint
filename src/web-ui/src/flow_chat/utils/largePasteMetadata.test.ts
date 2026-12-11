@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   expandLargePastes,
+  findOrphanedLargePastePlaceholders,
   pickReferencedLargePastes,
   readLargePastesMetadata,
   splitLargePasteText,
@@ -34,5 +35,15 @@ describe('largePasteMetadata', () => {
     expect(readLargePastesMetadata(undefined)).toBeNull();
     expect(readLargePastesMetadata({ largePastes: ['x'] })).toBeNull();
     expect(readLargePastesMetadata({ largePastes: { [base]: 1, '': 'x', [second]: 'ok' } })).toEqual({ [second]: 'ok' });
+  });
+
+  it('detects orphaned large-paste placeholders across locales while ignoring resolved pastes', () => {
+    const en = '[Pasted Content 1200 chars]';
+    const zh = '[已粘贴内容 2400 字符] #2';
+    const tw = '[已粘貼內容 1500 字符]';
+    expect(findOrphanedLargePastePlaceholders(`Check ${en} and ${zh}`, { [en]: 'body' })).toEqual([zh]);
+    expect(findOrphanedLargePastePlaceholders(`Check ${tw}`, {})).toEqual([tw]);
+    expect(findOrphanedLargePastePlaceholders(`Check ${en}`, { [en]: 'contains [已粘贴内容 2000 字符]' })).toEqual([]);
+    expect(findOrphanedLargePastePlaceholders('normal text [not a paste]', {})).toEqual([]);
   });
 });

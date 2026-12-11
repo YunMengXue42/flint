@@ -37,7 +37,7 @@ import {
   editorSyncContentSha256Hex,
   type DiskFileVersion,
 } from '../utils/diskFileVersion';
-import { confirmDialog } from '@/infrastructure/confirm-dialog';
+import { confirmDialog, confirmDialogChoice } from '@/infrastructure/confirm-dialog';
 import {
   isFileMissingFromMetadata,
   isLikelyFileNotFoundError,
@@ -1731,16 +1731,17 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
       const baseline = diskVersionRef.current;
 
       if (diskNow && baseline && diskVersionsDiffer(diskNow, baseline)) {
-        const overwrite = await confirmDialog({
+        const conflictChoice = await confirmDialogChoice({
           title: t('editor.codeEditor.saveConflictTitle'),
           message: t('editor.codeEditor.saveConflictDetail'),
           type: 'warning',
           confirmText: t('editor.codeEditor.overwriteSave'),
-          cancelText: t('editor.codeEditor.reloadFromDisk'),
+          secondaryText: t('editor.codeEditor.reloadFromDisk'),
           confirmDanger: true,
         });
         if (!isCurrentSave()) return;
-        if (!overwrite) {
+        if (conflictChoice === 'cancel') return;
+        if (conflictChoice === 'secondary') {
           const diskContent = await documentFiles.readFileContent(filePath);
           const fileInfoAfter = await fetchFileMetadata();
           if (isCurrentSave()) applyDiskSnapshotToEditor(diskContent, diskVersionFromMetadata(fileInfoAfter));

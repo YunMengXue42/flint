@@ -52,6 +52,31 @@ export type LargePasteTextPart =
   | { kind: 'text'; text: string }
   | { kind: 'paste'; placeholder: string };
 
+const ORPHANED_LARGE_PASTE_PLACEHOLDER_PATTERN =
+  /\[(?:Pasted Content|已粘贴内容|已粘貼內容)\s+\d+\s+(?:chars|字符)\](?:\s+#\d+)?/g;
+
+/**
+ * Detect large-paste placeholders in `text` whose backing paste body is missing
+ * from `pastes` (for example, legacy persisted drafts or drafts exceeding the
+ * storage cap). Matches only outside already-resolved placeholders.
+ */
+export function findOrphanedLargePastePlaceholders(
+  text: string,
+  pastes: LargePasteMap | null | undefined,
+): string[] {
+  if (!text) return [];
+  const orphaned: string[] = [];
+  for (const part of splitLargePasteText(text, pastes)) {
+    if (part.kind !== 'text') continue;
+    ORPHANED_LARGE_PASTE_PLACEHOLDER_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = ORPHANED_LARGE_PASTE_PLACEHOLDER_PATTERN.exec(part.text)) !== null) {
+      orphaned.push(match[0]);
+    }
+  }
+  return orphaned;
+}
+
 /** Split display text around stored paste placeholders, longest match first. */
 export function splitLargePasteText(text: string, pastes: LargePasteMap | null | undefined): LargePasteTextPart[] {
   const placeholders = pastes

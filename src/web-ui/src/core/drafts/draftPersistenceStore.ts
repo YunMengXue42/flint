@@ -36,12 +36,14 @@ export interface DraftAttachmentReference {
 export interface PersistedDraft {
   text: string;
   attachments: DraftAttachmentReference[];
+  largePastes?: Record<string, string>;
   updatedAt: number;
 }
 
 interface StoredDraft {
   text: string;
   attachments: DraftAttachmentReference[];
+  largePastes?: Record<string, string>;
   updatedAt: number;
 }
 
@@ -58,6 +60,14 @@ export interface DraftStoreOptions {
   now?: () => number;
 }
 
+function sanitizeLargePastes(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).filter(
+    (entry): entry is [string, string] => entry[0].length > 0 && typeof entry[1] === 'string',
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function safeParseStoredShape(raw: string | null): Record<string, StoredDraft> {
   if (!raw) return {};
   try {
@@ -68,11 +78,13 @@ function safeParseStoredShape(raw: string | null): Record<string, StoredDraft> {
     const drafts: Record<string, StoredDraft> = {};
     for (const [key, value] of Object.entries(parsed.drafts)) {
       if (!value || typeof value.text !== 'string' || typeof value.updatedAt !== 'number') continue;
+      const largePastes = sanitizeLargePastes(value.largePastes);
       drafts[key] = {
         text: value.text,
         attachments: Array.isArray(value.attachments)
           ? value.attachments.filter(entry => entry && typeof entry.id === 'string')
           : [],
+        ...(largePastes ? { largePastes } : {}),
         updatedAt: value.updatedAt,
       };
     }
@@ -88,8 +100,18 @@ function serializeDrafts(drafts: Record<string, StoredDraft>): string {
   return JSON.stringify({ __version__: STORAGE_VERSION, drafts } satisfies StoredShape);
 }
 
-function payloadByteSize(text: string, attachments: DraftAttachmentReference[]): number {
-  return text.length * 2 + JSON.stringify(attachments).length;
+function payloadByteSize(
+  text: string,
+  attachments: DraftAttachmentReference[],
+  largePastes?: Record<string, string>,
+): number {
+  let bytes = text.length * 2 + JSON.stringify(attachments).length;
+  if (largePastes) {
+    for (const [placeholder, body] of Object.entries(largePastes)) {
+      bytes += (placeholder.length + body.length) * 2;
+    }
+  }
+  return bytes;
 }
 
 export class DraftPersistenceStore {
@@ -126,20 +148,26 @@ export class DraftPersistenceStore {
   saveDraft(
     scope: 'session' | 'item',
     id: string,
-    draft: { text: string; attachments?: DraftAttachmentReference[] },
+    draft: { text: string; attachments?: DraftAttachmentReference[]; largePastes?: Record<string, string> },
     surfaceId?: DeviceSurfaceId,
   ): void {
     const key = this.key(scope, id, surfaceId);
     const attachments = draft.attachments ?? [];
-    if (draft.text.length === 0 && attachments.length === 0) {
+    const largePastes = sanitizeLargePastes(draft.largePastes);
+    if (draft.text.length === 0 && attachments.length === 0 && !largePastes) {
       this.clearDraft(scope, id, surfaceId);
       return;
     }
-    if (payloadByteSize(draft.text, attachments) > this.maxPayloadBytes) {
+    if (payloadByteSize(draft.text, attachments, largePastes) > this.maxPayloadBytes) {
       log.warn('Draft payload exceeds the size cap; keeping the previously persisted draft', { key });
       return;
     }
-    const stored: StoredDraft = { text: draft.text, attachments, updatedAt: this.now() };
+    const stored: StoredDraft = {
+      text: draft.text,
+      attachments,
+      ...(largePastes ? { largePastes } : {}),
+      updatedAt: this.now(),
+    };
     this.drafts.set(key, stored);
     this.pendingWrites.set(key, stored);
     this.scheduleFlush();

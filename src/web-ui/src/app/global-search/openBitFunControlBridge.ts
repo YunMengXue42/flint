@@ -7,9 +7,6 @@ import { notifyMcpConfigChanged } from '@/infrastructure/mcp/configEvents';
 import { getActiveSurfaceScope, isSurfaceChangedError } from '@/infrastructure/peer-device/deviceSurface';
 import { createLogger } from '@/shared/utils/logger';
 import { listenForCreationRequests } from '@/infrastructure/creation/creationBridge';
-import { activateInteractiveCapability } from './interactiveCapabilityActivator';
-import { activateProductAction } from './productActionActivator';
-import { getInteractiveCapability, getInteractiveControlDefinition } from './interactiveCapabilityCatalog';
 
 const log = createLogger('OpenBitFunControlBridge');
 const REQUEST_EVENT = 'agentic://openbitfun-control-request';
@@ -67,6 +64,7 @@ export async function executeOpenBitFunPresentationRequest(
 ): Promise<unknown> {
   if (!request.capabilityId) throw new Error('capabilityId is required');
   if (request.action === 'open') {
+    const { activateInteractiveCapability } = await import('./interactiveCapabilityActivator');
     await activateInteractiveCapability(request.capabilityId, { itemId: request.itemId });
     return {
       capabilityId: request.capabilityId,
@@ -76,6 +74,7 @@ export async function executeOpenBitFunPresentationRequest(
     };
   }
   if (request.action === 'execute') {
+    const { getInteractiveCapability, getInteractiveControlDefinition } = await import('./interactiveCapabilityCatalog');
     const capability = getInteractiveCapability(request.capabilityId);
     if (!capability) throw new Error(`Unknown OpenBitFun capability: ${request.capabilityId}`);
     const operation = capability.operations.find(({ id }) => id === request.operationId);
@@ -90,6 +89,7 @@ export async function executeOpenBitFunPresentationRequest(
         `Operation ${capability.id}:${operation.id} is not a presentation action`,
       );
     }
+    const { activateProductAction } = await import('./productActionActivator');
     await activateProductAction(definition.presentationTarget.actionId);
     return { capabilityId: capability.id, operationId: operation.id, executed: true };
   }

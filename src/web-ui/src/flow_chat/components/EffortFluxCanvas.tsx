@@ -296,10 +296,6 @@ export function EffortFluxCanvas({ heatStep, active }: EffortFluxCanvasProps) {
       rafId = 0;
       if (disposed || document.hidden) return;
       const palette = paletteRef.current;
-      const rect = canvas.getBoundingClientRect();
-      if (Math.abs(rect.width - cssW) > 0.5 || Math.abs(rect.height - cssH) > 0.5) {
-        syncSize();
-      }
       const elapsedSec = ((now - startedAt) / 1000) % 60;
 
       gl!.uniform2f(sizeLoc, cssW, cssH);
