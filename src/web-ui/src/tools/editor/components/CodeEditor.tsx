@@ -256,6 +256,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [loading]);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<'load' | 'save' | null>(null);
   const [saving, setSaving] = useState(false);
   const [detectedLanguage, setDetectedLanguage] = useState(() => {
     return fileName ? detectLanguageFromFileName(fileName) : language;
@@ -289,6 +290,9 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
   const encodingReloadIdRef = useRef(0);
   /** Last disk state known to match loaded/saved editor content (mtime + size; local + remote). */
   const diskVersionRef = useRef<DiskFileVersion | null>(null);
+  /** Latest external disk version the user explicitly declined to reload ("Keep local edits").
+   *  Tracked separately from `diskVersionRef` so polling stops re-prompting while save still detects the conflict. */
+  const ignoredExternalVersionRef = useRef<DiskFileVersion | null>(null);
   const lastReportedMissingRef = useRef<boolean | undefined>(undefined);
 
   const reportFileMissingFromDisk = useCallback(
@@ -424,6 +428,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
       hasChangesRef.current = false;
       if (version) {
         diskVersionRef.current = version;
+        ignoredExternalVersionRef.current = null;
       }
       applyExternalContentToModel(fileContent);
       const pos = options?.restoreCursor;
@@ -1556,6 +1561,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     if (documentSession?.snapshot) {
       const snapshot = documentSession.snapshot;
       setError(null);
+    setErrorKind(null);
       setContent(snapshot.content);
       originalContentRef.current = snapshot.savedContent;
       setHasChanges(snapshot.isDirty);
@@ -1571,6 +1577,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
       const fileContent = initialContent ?? '';
       setLoading(true);
       setError(null);
+    setErrorKind(null);
       isLoadingContentRef.current = true;
       updateLargeFileMode(fileContent);
       setContent(fileContent);
@@ -1619,6 +1626,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
 
     setLoading(true);
     setError(null);
+    setErrorKind(null);
     isLoadingContentRef.current = true;
 
     try {
@@ -1718,6 +1726,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     const savedVersion = model.getAlternativeVersionId();
     setSaving(true);
     setError(null);
+    setErrorKind(null);
 
     try {
       const fileInfoPre = await fetchFileMetadata();
@@ -1770,6 +1779,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           const v = diskVersionFromMetadata(fileInfo);
           if (v) {
             diskVersionRef.current = v;
+            ignoredExternalVersionRef.current = null;
           }
         }
       } catch (err) {
@@ -1780,6 +1790,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
     } catch (err) {
       if (!isCurrentSave()) return;
       const errorMsg = t('editor.common.saveFailedWithMessage', { message: String(err) });
+      setErrorKind('save');
       setError(errorMsg);
       log.error('Failed to save file', err);
     } finally {
@@ -1913,6 +1924,14 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
 
+      if (
+        ignoredExternalVersionRef.current
+        && !diskVersionsDiffer(currentVersion, ignoredExternalVersionRef.current)
+      ) {
+        outcome = 'kept-local-changes';
+        return;
+      }
+
       const bufferBeforeRead = modelRef.current?.getValue();
       try {
         const hashRes: any = await (documentInvoke ?? api.invoke.bind(api))('get_file_editor_sync_hash', {
@@ -1979,7 +1998,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           confirmDanger: true,
         });
         if (!shouldReload) {
-          diskVersionRef.current = currentVersion;
+          ignoredExternalVersionRef.current = currentVersion;
           outcome = 'kept-local-changes';
           return;
         }
@@ -2018,6 +2037,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
   useEffect(() => {
     loadFileContentCalledRef.current = false;
     diskVersionRef.current = null;
+    ignoredExternalVersionRef.current = null;
     lastReportedMissingRef.current = undefined;
   }, [filePath]);
   
@@ -2229,7 +2249,7 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
               const fileInfo = await fetchFileMetadata();
               const v = diskVersionFromMetadata(fileInfo);
               if (v) {
-                diskVersionRef.current = v;
+                ignoredExternalVersionRef.current = v;
               }
             } catch (err) {
               log.warn('Failed to sync disk version after declining external reload', err);
@@ -2327,7 +2347,13 @@ const CodeEditor: React.FC<CodeEditorProps> = ({
           <Button
             variant="outline"
             size="sm"
-            onClick={loadFileContent}
+            onClick={() => {
+              if (errorKind === 'save') {
+                void saveFileContent();
+              } else {
+                void loadFileContent();
+              }
+            }}
           >
             {t('editor.common.retry')}
           </Button>

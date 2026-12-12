@@ -3554,17 +3554,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
 
     const compactScope = getActiveSurfaceScope();
-    const requestedTurnId = retryManualCompactionId(effectiveTargetSessionId) ?? manualCompactionTurnId();
-    markManualCompactionPending(effectiveTargetSessionId, requestedTurnId);
+    const submissionSessionId = effectiveTargetSessionId;
+    const requestedTurnId = retryManualCompactionId(submissionSessionId) ?? manualCompactionTurnId();
+    markManualCompactionPending(submissionSessionId, requestedTurnId);
+    let clearedRevision: number | undefined;
+    let clearedStoredDraft: ReturnType<ReturnType<typeof sessionComposerStore.getState>['getDraft']> | undefined;
     if (clearComposer) {
       dispatchInput({ type: 'CLEAR_VALUE' });
       setQueuedInput(null);
       setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+      clearedRevision = composerMutationRevision(submissionSessionId);
+      clearedStoredDraft = sessionComposerStore.getState().getDraft(submissionSessionId, compactScope.surfaceId);
     }
 
     try {
       const result = await FlowChatManager.getInstance().compactSession(
-        effectiveTargetSessionId,
+        submissionSessionId,
         requestedTurnId,
       );
       if (!result.accepted) {
@@ -3573,17 +3578,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     } catch (error) {
       log.error('Failed to trigger manual context compaction', {
         error,
-        sessionId: effectiveTargetSessionId,
+        sessionId: submissionSessionId,
       });
       if (isUncertainCompactionOutcome(error)) {
-        markManualCompactionUncertain(effectiveTargetSessionId, requestedTurnId, compactScope.surfaceId);
+        markManualCompactionUncertain(submissionSessionId, requestedTurnId, compactScope.surfaceId);
         if (!compactScope.isCurrent()) return;
         notificationService.info(t('chatInput.compactPending'));
         return;
       }
-      settleManualCompaction(effectiveTargetSessionId, requestedTurnId, compactScope.surfaceId);
+      settleManualCompaction(submissionSessionId, requestedTurnId, compactScope.surfaceId);
+      if (clearComposer && clearedRevision !== undefined) {
+        const composer = sessionComposerStore.getState();
+        const recovery = compactScope.isCurrent()
+          ? failedSubmissionRecoveryTarget(
+              submissionSessionId,
+              effectiveTargetSessionIdRef.current,
+              clearedRevision,
+              composerMutationRevision(submissionSessionId),
+            )
+          : composer.getDraft(submissionSessionId, compactScope.surfaceId) === clearedStoredDraft
+            ? 'stored'
+            : 'none';
+        if (recovery === 'current') {
+          dispatchInput({ type: 'SET_VALUE', payload: message });
+        } else if (recovery === 'stored') {
+          composer.setValue(submissionSessionId, message, compactScope.surfaceId);
+        }
+      }
       if (!compactScope.isCurrent()) return;
-      if (clearComposer) dispatchInput({ type: 'SET_VALUE', payload: message });
       notificationService.error(
         error instanceof Error ? error.message : t('error.unknown'),
         {
@@ -3593,6 +3615,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       );
     }
   }, [
+    composerMutationRevision,
     derivedState?.isProcessing,
     dispatchInput,
     effectiveTargetSession,
@@ -3751,14 +3774,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
 
+    const initScope = getActiveSurfaceScope();
+    const submissionSessionId = effectiveTargetSessionId;
     dispatchInput({ type: 'CLEAR_VALUE' });
     setQueuedInput(null);
     setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+    const clearedRevision = composerMutationRevision(submissionSessionId);
+    const clearedStoredDraft = sessionComposerStore.getState().getDraft(submissionSessionId, initScope.surfaceId);
 
     try {
       const commandSession = await prepareSessionDraftForCommand(effectiveTargetSession);
       await agentAPI.runInitAgentsMd({
-        sessionId: effectiveTargetSessionId,
+        sessionId: submissionSessionId,
         workspacePath: commandSession.workspacePath,
         remoteConnectionId: commandSession.remoteConnectionId,
         remoteSshHost: commandSession.remoteSshHost,
@@ -3766,9 +3793,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     } catch (error) {
       log.error('Failed to trigger /init', {
         error,
-        sessionId: effectiveTargetSessionId,
+        sessionId: submissionSessionId,
       });
-      dispatchInput({ type: 'SET_VALUE', payload: message });
+      const composer = sessionComposerStore.getState();
+      const recovery = initScope.isCurrent()
+        ? failedSubmissionRecoveryTarget(
+            submissionSessionId,
+            effectiveTargetSessionIdRef.current,
+            clearedRevision,
+            composerMutationRevision(submissionSessionId),
+          )
+        : composer.getDraft(submissionSessionId, initScope.surfaceId) === clearedStoredDraft
+          ? 'stored'
+          : 'none';
+      if (recovery === 'current') {
+        dispatchInput({ type: 'SET_VALUE', payload: message });
+      } else if (recovery === 'stored') {
+        composer.setValue(submissionSessionId, message, initScope.surfaceId);
+      }
+      if (!initScope.isCurrent()) return;
       notificationService.error(
         error instanceof Error ? error.message : t('error.unknown'),
         {
@@ -3778,6 +3821,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       );
     }
   }, [
+    composerMutationRevision,
     derivedState?.isProcessing,
     dispatchInput,
     effectiveTargetSession,
@@ -3815,18 +3859,41 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
 
     const originalMessage = message;
+    const goalScope = getActiveSurfaceScope();
+    const submissionSessionId = effectiveTargetSessionId;
     dispatchInput({ type: 'CLEAR_VALUE' });
     setQueuedInput(null);
     setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+    const clearedRevision = composerMutationRevision(submissionSessionId);
+    const clearedStoredDraft = sessionComposerStore.getState().getDraft(submissionSessionId, goalScope.surfaceId);
 
     const parsed = parseGoalCommand(message);
     const result = await threadGoalController.runSlashAction(message);
 
     if (!result && parsed?.kind === 'set') {
-      dispatchInput({ type: 'SET_VALUE', payload: originalMessage });
+      const composer = sessionComposerStore.getState();
+      const recovery = goalScope.isCurrent()
+        ? failedSubmissionRecoveryTarget(
+            submissionSessionId,
+            effectiveTargetSessionIdRef.current,
+            clearedRevision,
+            composerMutationRevision(submissionSessionId),
+          )
+        : composer.getDraft(submissionSessionId, goalScope.surfaceId) === clearedStoredDraft
+          ? 'stored'
+          : 'none';
+      if (recovery === 'current') {
+        dispatchInput({ type: 'SET_VALUE', payload: originalMessage });
+      } else if (recovery === 'stored') {
+        composer.setValue(submissionSessionId, originalMessage, goalScope.surfaceId);
+      } else {
+        addToHistory(submissionSessionId, originalMessage);
+      }
       return;
     }
   }, [
+    addToHistory,
+    composerMutationRevision,
     dispatchInput,
     effectiveTargetSession,
     effectiveTargetSessionId,
@@ -3850,15 +3917,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
 
+    const reloadScope = getActiveSurfaceScope();
+    const submissionSessionId = effectiveTargetSessionId;
     dispatchInput({ type: 'CLEAR_VALUE' });
     setQueuedInput(null);
     setSlashCommandState({ isActive: false, kind: 'all', query: '', selectedIndex: 0 });
+    const clearedRevision = composerMutationRevision(submissionSessionId);
+    const clearedStoredDraft = sessionComposerStore.getState().getDraft(submissionSessionId, reloadScope.surfaceId);
 
     try {
-      const commandSession = FlowChatStore.getInstance().getState().sessions.get(effectiveTargetSessionId);
+      const commandSession = FlowChatStore.getInstance().getState().sessions.get(submissionSessionId);
       if (commandSession?.draft) await prepareSessionDraftForCommand(commandSession);
       await agentAPI.reloadSessionContext({
-        sessionId: effectiveTargetSessionId,
+        sessionId: submissionSessionId,
         target: parsed.target,
       });
       const successMessage = parsed.target === 'all'
@@ -3866,17 +3937,35 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         : parsed.target === 'skills'
           ? t('chatInput.reloadSkillsDone')
           : t('chatInput.reloadInstructionsDone');
-      notificationService.success(
-        successMessage,
-        { duration: 3000 }
-      );
+      if (reloadScope.isCurrent()) {
+        notificationService.success(
+          successMessage,
+          { duration: 3000 }
+        );
+      }
     } catch (error) {
       log.error('Failed to reload session context', {
         error,
-        sessionId: effectiveTargetSessionId,
+        sessionId: submissionSessionId,
         target: parsed.target,
       });
-      dispatchInput({ type: 'SET_VALUE', payload: message });
+      const composer = sessionComposerStore.getState();
+      const recovery = reloadScope.isCurrent()
+        ? failedSubmissionRecoveryTarget(
+            submissionSessionId,
+            effectiveTargetSessionIdRef.current,
+            clearedRevision,
+            composerMutationRevision(submissionSessionId),
+          )
+        : composer.getDraft(submissionSessionId, reloadScope.surfaceId) === clearedStoredDraft
+          ? 'stored'
+          : 'none';
+      if (recovery === 'current') {
+        dispatchInput({ type: 'SET_VALUE', payload: message });
+      } else if (recovery === 'stored') {
+        composer.setValue(submissionSessionId, message, reloadScope.surfaceId);
+      }
+      if (!reloadScope.isCurrent()) return;
       notificationService.error(
         error instanceof Error ? error.message : t('error.unknown'),
         {
@@ -3885,7 +3974,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         }
       );
     }
-  }, [dispatchInput, effectiveTargetSessionId, inputState.value, setQueuedInput, t]);
+  }, [composerMutationRevision, dispatchInput, effectiveTargetSessionId, inputState.value, setQueuedInput, t]);
 
   const submitReviewFromInput = useCallback(async (
     message: string,

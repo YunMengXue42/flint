@@ -182,6 +182,25 @@ describe('DraftPersistenceStore', () => {
     // Oversized paste is rejected rather than writing a broken placeholder-only draft.
     expect(persistence.consumeDraft('session', 's1', SURFACE)?.text).toBe('previous safe draft');
   });
+
+  it('retains pending writes after a failed storage flush so the next flush succeeds', () => {
+    const storage = memoryStorage();
+    let shouldFail = true;
+    const origSetItem = storage.setItem.bind(storage);
+    storage.setItem = (k: string, v: string) => {
+      if (shouldFail) throw new Error('QuotaExceededError');
+      origSetItem(k, v);
+    };
+    const persistence = store({ storage });
+    persistence.saveDraft('session', 's1', { text: 'retry me' }, SURFACE);
+    persistence.flush();
+    expect(storage.getItem(DRAFT_STORAGE_KEY)).toBeNull();
+
+    shouldFail = false;
+    persistence.flush();
+    const persisted = JSON.parse(storage.getItem(DRAFT_STORAGE_KEY)!);
+    expect(persisted.drafts[persistence.key('session', 's1', SURFACE)].text).toBe('retry me');
+  });
 });
 
 describe('attachDraftFlushListeners', () => {

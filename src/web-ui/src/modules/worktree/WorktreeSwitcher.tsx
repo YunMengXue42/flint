@@ -1,6 +1,6 @@
 import { useI18n } from '@/infrastructure/i18n';
 import { createOverlayPortal, Icon, Menu, MenuItem, MenuSection, MenuSeparator, Tooltip } from '@openbitfun/ui';
-import { GitBranch, GitBranchPlus } from 'lucide-react';
+import { GitBranch, GitBranchPlus, Trash2 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { confirmWarning } from '@/infrastructure/confirm-dialog';
 import { notificationService } from '@/shared/notification-system';
@@ -95,23 +95,31 @@ const WorktreeSwitcher: React.FC = () => {
   const requestRemove = useCallback(async (worktree: WorktreeSummary) => {
     if (!store) return;
     const hasLocalWork = worktree.dirty || worktree.hasUnpublishedCommits;
-    if (hasLocalWork) {
-      const confirmed = await confirmWarning(
-        t('switcher.delete.dirtyTitle'),
-        t('switcher.delete.dirtyMessage'),
-        {
-          confirmText: t('switcher.delete.confirmDiscard'),
-          cancelText: t('switcher.delete.cancel'),
-          confirmDanger: true,
-        },
-      );
-      if (!confirmed) return;
-    }
+    const label = worktree.branch ?? shortCommit(worktree.head);
+    const targetDetail = `${label} (${worktree.path})`;
+    const title = hasLocalWork
+      ? t('switcher.delete.dirtyTitle')
+      : t('switcher.delete.confirmTitle', { defaultValue: 'Remove worktree?' });
+    const message = hasLocalWork
+      ? `${t('switcher.delete.dirtyMessage')}\n${targetDetail}`
+      : `${t('switcher.delete.confirmMessage', { defaultValue: 'This will remove the checked-out worktree:' })}\n${targetDetail}`;
+    const confirmed = await confirmWarning(
+      title,
+      message,
+      {
+        confirmText: hasLocalWork
+          ? t('switcher.delete.confirmDiscard')
+          : t('switcher.delete.confirmRemove', { defaultValue: 'Remove' }),
+        cancelText: t('switcher.delete.cancel'),
+        confirmDanger: true,
+      },
+    );
+    if (!confirmed) return;
     try {
       await store.remove(worktree.worktreeId, hasLocalWork);
     } catch {
       notificationService.error(t('switcher.delete.deleteFailed'));
-     }
+    }
   }, [store, t]);
 
   if (!session || !status) {
@@ -195,14 +203,33 @@ const WorktreeSwitcher: React.FC = () => {
                     <>
                       <MenuSeparator />
                       <MenuSection title={t('switcher.openMenu')}>
-                        {worktrees.map((worktree) => (
-                          <MenuItem
-                            key={worktree.worktreeId}
-                            onClick={() => void requestRemove(worktree)}
-                          >
-                            {worktree.branch ?? shortCommit(worktree.head)}
-                          </MenuItem>
-                        ))}
+                        {worktrees.map((worktree) => {
+                          const wtLabel = worktree.branch ?? shortCommit(worktree.head);
+                          return (
+                            <div
+                              key={worktree.worktreeId}
+                              className="openbitfun-worktree-switcher__worktree-item"
+                              title={worktree.path}
+                            >
+                              <span className="openbitfun-worktree-switcher__worktree-label">
+                                <GitBranch size={12} />
+                                <span className="openbitfun-worktree-switcher__branch-name">{wtLabel}</span>
+                              </span>
+                              <button
+                                type="button"
+                                className="openbitfun-worktree-switcher__remove-btn"
+                                aria-label={`Remove worktree ${wtLabel}`}
+                                title={t('switcher.delete.confirmRemove', { defaultValue: 'Remove worktree' })}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void requestRemove(worktree);
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </MenuSection>
                     </>
                   ) : null}

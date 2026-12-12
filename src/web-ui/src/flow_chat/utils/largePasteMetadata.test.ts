@@ -46,4 +46,11 @@ describe('largePasteMetadata', () => {
     expect(findOrphanedLargePastePlaceholders(`Check ${en}`, { [en]: 'contains [已粘贴内容 2000 字符]' })).toEqual([]);
     expect(findOrphanedLargePastePlaceholders('normal text [not a paste]', {})).toEqual([]);
   });
+
+  it('never lets an unnumbered placeholder prefix-match a numbered sibling with missing body', () => {
+    const p1 = '[已粘贴内容 1200 字符]';
+    const p2 = '[已粘贴内容 1200 字符] #2';
+    expect(expandLargePastes(`${p1} and ${p2}`, { [p1]: 'FIRST' })).toBe(`FIRST and ${p2}`);
+    expect(findOrphanedLargePastePlaceholders(`${p1} and ${p2}`, { [p1]: 'FIRST' })).toEqual([p2]);
+  });
 });

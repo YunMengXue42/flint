@@ -700,13 +700,20 @@ impl AcpSessionStore {
             .await
             .map_err(|error| OpenBitFunError::io(error.to_string()))?;
 
-        let previous_turn = self
+        let turn_path = layout.turn_path(&turn.session_id, turn.turn_index);
+        let previous_turn = match self
             .load_dialog_turn(workspace_path, &turn.session_id, turn.turn_index)
             .await
-            .ok()
-            .flatten();
-        let previous_turn_load_failed = previous_turn.is_none()
-            && layout.turn_path(&turn.session_id, turn.turn_index).exists();
+        {
+            Ok(loaded) => loaded,
+            Err(error) if turn_path.exists() => {
+                // Refuse to overwrite an existing unreadable turn file so corrupted/locked
+                // history is never silently destroyed by a new write at the same index.
+                return Err(error);
+            }
+            Err(_) => None,
+        };
+        let previous_turn_load_failed = previous_turn.is_none() && turn_path.exists();
 
         if let Some(revert) = Self::read_json_optional::<AcpRevertMarker>(
             &self.session_revert_path(workspace_path, &turn.session_id),

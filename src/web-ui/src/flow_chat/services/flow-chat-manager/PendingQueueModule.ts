@@ -41,9 +41,15 @@ function normalizeQueueText(value: string | undefined): string {
 }
 
 export function queuedItemDuplicatesLiveTurn(
-  item: Pick<QueuedMessage, 'content' | 'displayMessage' | 'localDialogTurnId'>,
+  item: Pick<QueuedMessage, 'content' | 'displayMessage' | 'localDialogTurnId'> & {
+    imageContexts?: unknown[];
+    imageDisplayData?: unknown[];
+  },
   turns: Array<Pick<DialogTurn, 'id' | 'status' | 'userMessage'>>,
 ): boolean {
+  const itemHasImages =
+    (Array.isArray(item.imageContexts) && item.imageContexts.length > 0)
+    || (Array.isArray(item.imageDisplayData) && item.imageDisplayData.length > 0);
   const itemTexts = [item.displayMessage, item.content]
     .map(normalizeQueueText)
     .filter(text => text.length > 0);
@@ -53,6 +59,12 @@ export function queuedItemDuplicatesLiveTurn(
     }
     if (item.localDialogTurnId && item.localDialogTurnId === turn.id) {
       return true;
+    }
+    const turnImages = (turn.userMessage as { images?: unknown[] } | undefined)?.images;
+    const turnHasImages = Array.isArray(turnImages) && turnImages.length > 0;
+    // Never treat two messages with different image attachments as duplicates solely by text.
+    if (itemHasImages || turnHasImages) {
+      return false;
     }
     const turnText = normalizeQueueText(turn.userMessage?.content);
     return Boolean(turnText && itemTexts.includes(turnText));

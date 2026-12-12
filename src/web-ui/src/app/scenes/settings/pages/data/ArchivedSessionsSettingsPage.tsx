@@ -383,13 +383,16 @@ const ArchivedSessionsSettingsPage: React.FC = () => {
 
   const handleDeleteAll = useCallback(async () => {
     if (pendingAction || bulkDeleting || entries.length === 0) return;
-    const sourceCount = entries.filter(entry => externalHistoryFromMetadata(entry.session.customMetadata)).length;
-    const onlySources = sourceCount === entries.length;
-    const workspaceCount = new Set(entries.map(entry => workspaceIdentityKey(entry.workspaceId))).size;
+    // Snapshot the exact sessions shown to the user before awaiting confirmation so
+    // any session archived while the dialog is open is never deleted unexpectedly.
+    const confirmedEntries = [...entries];
+    const sourceCount = confirmedEntries.filter(entry => externalHistoryFromMetadata(entry.session.customMetadata)).length;
+    const onlySources = sourceCount === confirmedEntries.length;
+    const workspaceCount = new Set(confirmedEntries.map(entry => workspaceIdentityKey(entry.workspaceId))).size;
     const confirmed = await confirmDanger(
       t(onlySources ? 'nav.sessions.bulkRemoveSourceConfirmTitle' : 'nav.sessions.deleteAllArchivedConfirmTitle'),
       t(onlySources ? 'nav.sessions.bulkRemoveSourceConfirmMessage' : 'nav.sessions.deleteAllArchivedConfirmMessage', {
-        count: entries.length,
+        count: confirmedEntries.length,
         workspaceCount,
       }) + (sourceCount && !onlySources ? ` ${t('nav.sessions.removeSourceExplanation')}` : ''),
       { confirmText: t(onlySources ? 'nav.sessions.removeSelected' : 'nav.sessions.deleteAllArchived') },
@@ -398,37 +401,36 @@ const ArchivedSessionsSettingsPage: React.FC = () => {
 
     setBulkDeleting(true);
     try {
-      const targets = Array.from(new Map(
-        entries.map(entry => [workspaceIdentityKey(entry.workspaceId), entry]),
-      ).values());
-      const results = await Promise.all(targets.map(async entry => {
+      const results = await Promise.all(confirmedEntries.map(async entry => {
         try {
-          await sessionAPI.deleteAllArchivedSessions(entry.workspaceId);
+          await sessionAPI.deleteSession(entry.session.sessionId, entry.workspaceId);
           return { entry, succeeded: true } as const;
         } catch (err) {
-          log.error('Failed to delete archived sessions for workspace', {
+          log.error('Failed to delete archived session during bulk clear', {
             workspace: entry.workspacePath,
+            sessionId: entry.session.sessionId,
             err,
           });
           return { entry, succeeded: false } as const;
         }
       }));
-      const deletedWorkspaceKeys = new Set(
-        results.filter(result => result.succeeded).map(result => workspaceIdentityKey(result.entry.workspaceId)),
+      const deletedEntryKeys = new Set(
+        results.filter(result => result.succeeded).map(result => archivedEntryIdentityKey(result.entry)),
       );
-      const failedWorkspaceCount = results.filter(result => !result.succeeded).length;
-      const deletedCount = entries.filter(entry => deletedWorkspaceKeys.has(workspaceIdentityKey(entry.workspaceId))).length;
+      const failedWorkspaces = new Set(
+        results.filter(result => !result.succeeded).map(result => workspaceIdentityKey(result.entry.workspaceId)),
+      );
+      const deletedCount = deletedEntryKeys.size;
+      const failedWorkspaceCount = failedWorkspaces.size;
 
-      if (deletedWorkspaceKeys.size > 0) {
-        setEntries(previous => previous.filter(entry => !deletedWorkspaceKeys.has(
-          workspaceIdentityKey(entry.workspaceId),
-        )));
+      if (deletedEntryKeys.size > 0) {
+        setEntries(previous => previous.filter(entry => !deletedEntryKeys.has(archivedEntryIdentityKey(entry))));
       }
       if (failedWorkspaceCount === 0) {
         notificationService.success(t(sourceCount ? 'nav.sessions.removedSelected' : 'nav.sessions.deleteAllArchivedSucceeded', {
           count: deletedCount,
         }));
-      } else if (deletedWorkspaceKeys.size > 0) {
+      } else if (deletedCount > 0) {
         notificationService.warning(t('nav.sessions.deleteAllArchivedPartial', {
           deletedCount,
           failedWorkspaceCount,

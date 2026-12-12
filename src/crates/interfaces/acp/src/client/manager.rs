@@ -6337,26 +6337,38 @@ fn select_permission_by_kind(
     preferred: PermissionOptionKind,
     approve: bool,
 ) -> RequestPermissionResponse {
-    let fallback_kind = if approve {
-        PermissionOptionKind::AllowAlways
+    // Never silently escalate AllowOnce -> AllowAlways, and never fall back to an
+    // unrelated option (e.g. Allow*) when rejecting. If no safe matching option exists,
+    // return Cancelled so the user's permission boundary is strictly respected.
+    let allowed_fallback: Option<PermissionOptionKind> = if approve {
+        match preferred {
+            PermissionOptionKind::AllowAlways => Some(PermissionOptionKind::AllowOnce),
+            PermissionOptionKind::AllowOnce => None,
+            _ => None,
+        }
     } else {
-        PermissionOptionKind::RejectAlways
+        match preferred {
+            PermissionOptionKind::RejectAlways => Some(PermissionOptionKind::RejectOnce),
+            PermissionOptionKind::RejectOnce => Some(PermissionOptionKind::RejectAlways),
+            _ => None,
+        }
     };
-    let option_id = request
+    let matched = request
         .options
         .iter()
         .find(|option| option.kind == preferred)
         .or_else(|| {
-            request
-                .options
-                .iter()
-                .find(|option| option.kind == fallback_kind)
+            allowed_fallback.and_then(|kind| {
+                request.options.iter().find(|option| option.kind == kind)
+            })
         })
-        .map(|option| option.option_id.to_string())
-        .unwrap_or_else(|| select_permission_option_id(&request.options, approve));
-    RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
-        SelectedPermissionOutcome::new(option_id),
-    ))
+        .map(|option| option.option_id.to_string());
+    match matched {
+        Some(option_id) => RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
+            SelectedPermissionOutcome::new(option_id),
+        )),
+        None => RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+    }
 }
 
 /// Detects standalone fatal provider / quota / authentication error banners returned as plain
@@ -6684,7 +6696,6 @@ fn select_permission_option_id(options: &[PermissionOption], approve: bool) -> S
     options
         .iter()
         .find(|option| preferred_kinds.contains(&option.kind))
-        .or_else(|| options.first())
         .map(|option| option.option_id.to_string())
         .unwrap_or_else(|| {
             if approve {

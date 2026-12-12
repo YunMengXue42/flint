@@ -173,8 +173,14 @@ export function HostPendingQueuePanel({ queue, onRestore }: { queue: HostDialogQ
         .queueBySession[queue.sessionId]
         ?.find(entry => entry.id === item.turnId);
 
-      const localSurface = isLocalSurface(getActiveSurfaceScope().surfaceId);
-      const canFallbackFromItem = localSurface || Boolean(orchestrationPrompt) || (!item.previewTruncated && item.attachmentCount === 0);
+      // Never cancel and overwrite with a truncated preview or lose attachments,
+      // even on the local surface, unless the full composer draft is available.
+      const hasFullOrchestrationDraft = Boolean(
+        orchestrationPrompt?.composerDraft
+        || (orchestrationPrompt?.content && item.attachmentCount === 0),
+      );
+      const canFallbackFromItem =
+        hasFullOrchestrationDraft || (!item.previewTruncated && item.attachmentCount === 0);
       if (!canFallbackFromItem) {
         throw new QueuePanelError('hostQueue.noDraft');
       }

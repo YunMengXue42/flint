@@ -732,11 +732,11 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
       scope.assertCurrent('retry mission');
       const mission = source?.missions.find((m) => m.id === selected.id);
       if (!mission) return;
-      const targetAssistant =
-        assistants.find((a) => matchesAssistantId(mission.leadAssistantId, a))
-        ?? assistants[0];
+      const targetAssistant = assistants.find((a) => matchesAssistantId(mission.leadAssistantId, a));
       if (!targetAssistant) {
-        notificationService.error('暂无可用助理承接重派任务');
+        notificationService.warning(t('superAgent.execution.ownerUnavailable', {
+          defaultValue: '原承接助理当前不可用，请手动重新派发',
+        }));
         return;
       }
       const prior = source?.delegations?.find((d) => d.missionId === mission.id)
@@ -760,7 +760,7 @@ const SuperAgentScene: React.FC<SuperAgentSceneProps> = ({ isActive = true }) =>
         notificationService.error(actionErrorMessage(error, '重新派发失败'));
       }
     }
-  }, [assistants, dispatchMission, overview]);
+  }, [assistants, dispatchMission, overview, t]);
 
   const handleRunPatrol = useCallback(async () => {
     try {

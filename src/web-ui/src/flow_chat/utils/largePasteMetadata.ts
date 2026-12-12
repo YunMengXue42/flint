@@ -77,6 +77,9 @@ export function findOrphanedLargePastePlaceholders(
   return orphaned;
 }
 
+const NUMBERED_SUFFIX_PATTERN = /^ #\d+(?![\d])/;
+const CANDIDATE_HAS_NUMBERED_SUFFIX = / #\d+$/;
+
 /** Split display text around stored paste placeholders, longest match first. */
 export function splitLargePasteText(text: string, pastes: LargePasteMap | null | undefined): LargePasteTextPart[] {
   const placeholders = pastes
@@ -90,7 +93,23 @@ export function splitLargePasteText(text: string, pastes: LargePasteMap | null |
     let matchStart = -1;
     let matched = '';
     for (const candidate of placeholders) {
-      const start = text.indexOf(candidate, cursor);
+      let searchFrom = cursor;
+      let start = -1;
+      while (searchFrom < text.length) {
+        const idx = text.indexOf(candidate, searchFrom);
+        if (idx === -1) break;
+        // Prevent an unnumbered placeholder (`[... N chars]`) from falsely eating
+        // the prefix of a numbered placeholder (`[... N chars] #2`) whose body is missing.
+        if (
+          !CANDIDATE_HAS_NUMBERED_SUFFIX.test(candidate)
+          && NUMBERED_SUFFIX_PATTERN.test(text.slice(idx + candidate.length))
+        ) {
+          searchFrom = idx + candidate.length;
+          continue;
+        }
+        start = idx;
+        break;
+      }
       // Placeholders are sorted longest-first, so a tie keeps the longer one.
       if (start !== -1 && (matchStart === -1 || start < matchStart)) {
         matchStart = start;

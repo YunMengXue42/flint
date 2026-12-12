@@ -5246,7 +5246,7 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                         queue.active_turn_id = Some(item.turn_id.clone());
                                         drop(guard);
                                         store.ensure_queue_drain_watcher(events.clone());
-                                        store
+                                        if let Err(dispatch_err) = store
                                             .dispatch_kernel_turn(
                                                 &km,
                                                 &session_id,
@@ -5254,7 +5254,29 @@ fn register_queue_and_tools_commands(router: &mut DaemonRouter, store: Arc<ChatA
                                                 &exec_payload,
                                                 &events,
                                             )
-                                            .await?;
+                                            .await
+                                        {
+                                            // Restore the promoted item at the head of the queue so
+                                            // dispatch failure never silently evaporates user input.
+                                            let mut guard_restore = store.state.lock().await;
+                                            let q_restore = guard_restore.dialog_queues.get_or_insert_with(
+                                                session_id.clone(),
+                                                SessionDialogQueueState::new,
+                                            );
+                                            if q_restore.active_turn_id.as_deref() == Some(item.turn_id.as_str()) {
+                                                q_restore.active_turn_id = None;
+                                            }
+                                            q_restore.items.insert(0, item.clone());
+                                            q_restore.revision = q_restore.revision.saturating_add(1);
+                                            let restored_snapshot = q_restore.snapshot(
+                                                &session_id,
+                                                Some(item),
+                                                store.active_kernel_turn_id(&session_id),
+                                            );
+                                            drop(guard_restore);
+                                            events.emit("agentic://dialog-queue-updated", restored_snapshot);
+                                            return Err(dispatch_err);
+                                        }
                                         item.status = "started".to_string();
                                         let mut guard2 = store.state.lock().await;
                                         let q2 = guard2.dialog_queues.get_or_insert_with(

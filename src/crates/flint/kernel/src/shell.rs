@@ -251,6 +251,16 @@ pub struct ShellRunResult {
 /// Execute a command in `workdir`, streaming combined stdout+stderr to `outfile` with true
 /// process-tree termination on timeout or cancellation.
 pub async fn run_shell_command(req: ShellRunRequest<'_>) -> std::io::Result<ShellRunResult> {
+    if req.cancel.is_cancelled() {
+        return Ok(ShellRunResult {
+            exit_code: -1,
+            killed_by_timeout: false,
+            cancelled: true,
+            duration_s: 0.0,
+            total_chars: 0,
+            formatted_output: "[cancelled before execution]".to_string(),
+        });
+    }
     fs::create_dir_all(req.workdir)?;
     if let Some(parent) = req.outfile.parent() {
         fs::create_dir_all(parent)?;

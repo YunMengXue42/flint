@@ -379,9 +379,14 @@ impl SparkSnapshotStore {
             payloads.push((file.path.clone(), bytes, file.mode));
         }
 
+        let omitted_in_target: std::collections::HashSet<&str> =
+            target.omitted.iter().map(String::as_str).collect();
         let (restored_files, removed_files) = restore_snapshot_files(
             &source_dir,
-            current.into_iter().map(|file| file.path),
+            current
+                .into_iter()
+                .map(|file| file.path)
+                .filter(|path| !omitted_in_target.contains(path.as_str())),
             payloads,
             excluded_source_path,
         )?;

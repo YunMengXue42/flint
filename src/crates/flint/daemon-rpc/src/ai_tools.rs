@@ -4695,15 +4695,29 @@ fn register_snapshot_commands(router: &mut DaemonRouter, store: Arc<AiToolsStore
                         let mut index = store.load_snapshot_index(&scope);
                         let now_ms = now_unix_millis();
 
-                        let file_info = index
+                        let (op_idx, file_info) = index
                             .sessions
                             .get(&sid)
-                            .and_then(|s| s.operations.iter().find(|o| o.operation_id == op_id))
-                            .map(|o| (o.file_path.clone(), o.after_blob_id.clone(), o.after_existed))
+                            .and_then(|s| {
+                                s.operations.iter().enumerate().find(|(_, o)| o.operation_id == op_id)
+                            })
+                            .map(|(idx, o)| {
+                                (
+                                    idx,
+                                    (o.file_path.clone(), o.after_blob_id.clone(), o.after_existed),
+                                )
+                            })
                             .ok_or_else(|| format!("Operation not found: {op_id}"))?;
 
                         if let Some(sess) = index.sessions.get_mut(&sid) {
-                            sess.operations.retain(|o| o.file_path != file_info.0);
+                            // Only accept operations for this file up through `op_idx`; preserve
+                            // any subsequent pending edits to the same file.
+                            let mut current_idx = 0usize;
+                            sess.operations.retain(|o| {
+                                let keep = o.file_path != file_info.0 || current_idx > op_idx;
+                                current_idx += 1;
+                                keep
+                            });
                             sess.updated_at_ms = now_ms;
                         }
                         index.baselines.insert(

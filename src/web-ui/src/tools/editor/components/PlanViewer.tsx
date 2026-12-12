@@ -11,6 +11,7 @@ import type { EditorInstance } from '../meditor';
 import { createLogger } from '@/shared/utils/logger';
 import { LoadingState } from '@openbitfun/ui';
 import { useI18n } from '@/infrastructure/i18n';
+import { confirmDialogChoice } from '@/infrastructure/confirm-dialog';
 import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import { fileSystemService } from '@/tools/file-system/services/FileSystemService';
 import { getActiveSurfaceScope } from '@/infrastructure/peer-device/deviceSurface';
@@ -220,6 +221,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
   const active = useRef(false);
   const readSequence = useRef(0);
   const lastPublished = useRef<boolean | undefined>(undefined);
+  const externalDiskChangedRef = useRef(false);
 
   React.useLayoutEffect(() => {
     active.current = true;
@@ -254,8 +256,11 @@ const PlanEditor: React.FC<PlanViewerProps & {
 
   const hasTodos = !!(planData?.todos && planData.todos.length > 0);
 
-  const loadFileContent = useCallback(async () => {
+  const loadFileContent = useCallback(async (fromWatcher = false) => {
     if (!filePath || buffer.dirty || buffer.pending) {
+      if (fromWatcher && buffer.dirty) {
+        externalDiskChangedRef.current = true;
+      }
       if (current()) setLoading(false);
       return;
     }
@@ -271,6 +276,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
       const fields = splitPlan(content);
       setPlanData(metadata(fields.yaml));
       buffer.load(fields);
+      externalDiskChangedRef.current = false;
       setSaveError(null);
       publish();
     } catch (err) {
@@ -309,7 +315,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
         clearTimeout(debounceTimer);
       }
       debounceTimer = setTimeout(() => {
-        loadFileContent();
+        void loadFileContent(true);
       }, 300);
     });
 
@@ -347,9 +353,37 @@ const PlanEditor: React.FC<PlanViewerProps & {
     try {
       if (!current()) return false;
       if (!buffer.dirty && !buffer.pending) { setTodoPanel(null); return true; }
+      if (externalDiskChangedRef.current && filePath) {
+        const diskContent = await readPlanContent();
+        if (!current()) return false;
+        if (diskContent !== serialized(buffer.saved)) {
+          const choice = await confirmDialogChoice({
+            title: t('editor.codeEditor.saveConflictTitle'),
+            message: t('editor.codeEditor.saveConflictDetail'),
+            type: 'warning',
+            confirmText: t('editor.codeEditor.overwriteSave'),
+            secondaryText: t('editor.codeEditor.reloadFromDisk'),
+            confirmDanger: true,
+          });
+          if (!current()) return false;
+          if (choice === 'cancel') return false;
+          if (choice === 'secondary') {
+            const fields = splitPlan(diskContent);
+            setPlanData(metadata(fields.yaml));
+            buffer.load(fields);
+            externalDiskChangedRef.current = false;
+            setSaveError(null);
+            setTodoPanel(null);
+            publish();
+            return true;
+          }
+        }
+        externalDiskChangedRef.current = false;
+      }
       const acknowledged = await buffer.save(current, writePlanContent, () => {
         editorRef.current?.markSaved?.();
         yamlEditorRef.current?.markSaved?.();
+        externalDiskChangedRef.current = false;
         setSaveError(null);
         setTodoPanel(null);
         try { setPlanData(metadata(buffer.draft.yaml)); }
@@ -365,7 +399,7 @@ const PlanEditor: React.FC<PlanViewerProps & {
       }
       throw err;
     }
-  }, [buffer, current, publish, t, writePlanContent]);
+  }, [buffer, current, filePath, publish, readPlanContent, t, writePlanContent]);
 
   React.useLayoutEffect(() => doc?.registerSaveParticipant('plan-viewer', async () => {
     if (!await saveFileContent()) throw new Error('Plan document changed during save');
@@ -380,11 +414,19 @@ const PlanEditor: React.FC<PlanViewerProps & {
   }, [saveFileContent]);
 
   // Todo edits stage YAML in the same revisioned buffer as raw YAML and body
-  // edits. There is no second writer that can clear dirty or dismiss a newer draft.
+  // edits. Parse the live draft YAML so unsaved YAML edits are never overwritten
+  // by stale saved `planData`.
   const startTodoEdit = (placement: 'inline' | 'trailing') => {
-    if (!planData || todoPanel) return;
+    if (todoPanel) return;
+    let livePlanData = planData;
+    try {
+      livePlanData = metadata(buffer.draft.yaml) ?? planData;
+    } catch {
+      // Fall back to last valid metadata if draft YAML is temporarily invalid.
+    }
+    if (!livePlanData) return;
     setTodoPanel({ placement, originalYaml: buffer.draft.yaml,
-      rows: planData.todos.map((todo, index) => ({ key: todo.id || String(index), todo, value: todo.content })) });
+      rows: livePlanData.todos.map((todo, index) => ({ key: todo.id || String(index), todo, value: todo.content })) });
   };
   const changeTodoRows = (rows: TodoRow[]) => {
     if (!todoPanel) return;

@@ -69,6 +69,50 @@
     white-space: nowrap;
   }
 
+  &__worktree-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: var(--openbitfun-type-label-sm-font-size);
+    line-height: var(--openbitfun-type-label-sm-line-height);
+    color: var(--openbitfun-color-content-primary);
+
+    &:hover {
+      background: var(--openbitfun-color-action-quiet-hover);
+    }
+  }
+
+  &__worktree-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  &__remove-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--openbitfun-color-content-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--openbitfun-color-status-danger-surface, rgba(239, 68, 68, 0.14));
+      color: var(--openbitfun-color-status-danger-emphasis, #ef4444);
+    }
+  }
+
   &__dirty-row {
     display: inline-flex;
     align-items: center;

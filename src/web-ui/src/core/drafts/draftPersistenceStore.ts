@@ -227,37 +227,45 @@ export class DraftPersistenceStore {
 
   private writePending(): void {
     if (!this.storage || this.pendingWrites.size === 0) return;
-    for (const [key, draft] of this.pendingWrites) {
-      if (draft) this.drafts.set(key, draft);
-      else this.drafts.delete(key);
+    const batch = new Map(this.pendingWrites);
+    const nextDrafts = new Map(this.drafts);
+    for (const [key, draft] of batch) {
+      if (draft) nextDrafts.set(key, draft);
+      else nextDrafts.delete(key);
     }
-    this.pendingWrites.clear();
-    this.evictStale();
+    this.evictStaleFrom(nextDrafts);
     try {
-      this.storage.setItem(DRAFT_STORAGE_KEY, serializeDrafts(Object.fromEntries(this.drafts)));
+      this.storage.setItem(DRAFT_STORAGE_KEY, serializeDrafts(Object.fromEntries(nextDrafts)));
+      this.drafts = nextDrafts;
+      for (const [key, value] of batch) {
+        if (this.pendingWrites.get(key) === value) {
+          this.pendingWrites.delete(key);
+        }
+      }
     } catch (error) {
+      // Keep pendingWrites intact so a subsequent flush retries once storage space frees up.
       log.warn('Failed to persist drafts', { error });
     }
   }
 
   /** LRU eviction: stale drafts past the age cap, then oldest beyond the count cap. */
   private evictStale(): void {
+    this.evictStaleFrom(this.drafts);
+  }
+
+  private evictStaleFrom(target: Map<string, StoredDraft>): void {
     const now = this.now();
-    let removed = false;
-    for (const [key, draft] of this.drafts) {
+    for (const [key, draft] of target) {
       if (now - draft.updatedAt > this.maxDraftAgeMs) {
-        this.drafts.delete(key);
-        removed = true;
+        target.delete(key);
       }
     }
-    if (this.drafts.size > MAX_DRAFTS) {
-      const ordered = [...this.drafts.entries()].sort((left, right) => left[1].updatedAt - right[1].updatedAt);
-      for (const [key] of ordered.slice(0, this.drafts.size - MAX_DRAFTS)) {
-        this.drafts.delete(key);
-        removed = true;
+    if (target.size > MAX_DRAFTS) {
+      const ordered = [...target.entries()].sort((left, right) => left[1].updatedAt - right[1].updatedAt);
+      for (const [key] of ordered.slice(0, target.size - MAX_DRAFTS)) {
+        target.delete(key);
       }
     }
-    if (removed) this.pendingWrites.clear();
   }
 }
 
