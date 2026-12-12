@@ -1478,7 +1478,10 @@ impl<B: OrchestrationBackend> ToolProvider for FlintOrchestrationTools<B> {
             tools.push(McpToolDefinition::new(
                 "job_start",
                 "Start a detached host-managed background command bound to a Flint session so long \
-                 builds, tests, or remote scripts run without blocking chat. Returns immediately \
+                 builds, tests, or remote scripts run without blocking chat. On Windows, `command` \
+                 executes in Windows PowerShell 5.1 (`powershell.exe -NoProfile -NonInteractive \
+                 -Command ...`), so use PowerShell syntax (do not pass raw Bash syntax like \
+                 `for ...; do` or `&&` unless explicitly wrapped in `bash -lc`). Returns immediately \
                  with jobId; end your turn so the user can keep chatting freely. Flint automatically \
                  wakes the session on completion when wakeOnComplete is true (default).",
                 super::protocol::object_schema(

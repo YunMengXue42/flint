@@ -1469,11 +1469,85 @@ fn persist_bg_job_view(jobs_dir: &Path, view: &DaemonBackgroundJobView) {
 }
 
 // A preview retains only enough bytes for MAX_BG_JOB_LINE_CHARS Unicode
-// scalars. Invalid UTF-8 affects display only, never the raw log or drainage.
+// scalars. On Windows, native tools and PowerShell 5.1 parse-time errors emit
+// the OEM/ANSI code page (e.g. GBK/CP936) before UTF-8 init runs; decode those
+// cleanly instead of emitting replacement characters.
 const BG_JOB_PREFIX_BYTES: usize = 4 * MAX_BG_JOB_LINE_CHARS;
 
+#[cfg(windows)]
+fn decode_windows_code_page(bytes: &[u8], code_page: u32, strict: bool) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > i32::MAX as usize {
+        return None;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            dw_flags: u32,
+            lp_multi_byte_str: *const u8,
+            cb_multi_byte: i32,
+            lp_wide_char_str: *mut u16,
+            cch_wide_char: i32,
+        ) -> i32;
+    }
+    const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+    let flags = if strict { MB_ERR_INVALID_CHARS } else { 0 };
+    let src_len = bytes.len() as i32;
+    // SAFETY: `bytes` is a valid slice of `src_len` bytes; passing null output with 0 length
+    // queries the required UTF-16 buffer size without writing memory.
+    let wide_len = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            flags,
+            bytes.as_ptr(),
+            src_len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if wide_len <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; wide_len as usize];
+    // SAFETY: `wide` is allocated with exactly `wide_len` `u16` elements as returned above.
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            flags,
+            bytes.as_ptr(),
+            src_len,
+            wide.as_mut_ptr(),
+            wide_len,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    Some(String::from_utf16_lossy(&wide))
+}
+
+fn decode_bg_job_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return std::borrow::Cow::Borrowed(valid);
+    }
+    #[cfg(windows)]
+    {
+        const CP_ACP: u32 = 0;
+        const CP_OEMCP: u32 = 1;
+        if let Some(decoded) = decode_windows_code_page(bytes, CP_OEMCP, true)
+            .or_else(|| decode_windows_code_page(bytes, CP_ACP, true))
+            .or_else(|| decode_windows_code_page(bytes, CP_OEMCP, false))
+            .or_else(|| decode_windows_code_page(bytes, CP_ACP, false))
+        {
+            return std::borrow::Cow::Owned(decoded);
+        }
+    }
+    String::from_utf8_lossy(bytes)
+}
+
 fn bg_job_line_preview(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
+    let text = decode_bg_job_bytes(bytes);
     strip_ansi_codes(&truncate_chars(text.trim_end_matches('\r'), MAX_BG_JOB_LINE_CHARS))
 }
 
@@ -1776,7 +1850,8 @@ async fn drain_bg_job_output(
             bytes = stderr.next_chunk(), if !stderr.closed => (1, bytes),
         };
         if let Some(file) = &mut log {
-            if let Err(error) = file.record(&bytes).await {
+            let decoded = decode_bg_job_bytes(&bytes);
+            if let Err(error) = file.record(decoded.as_bytes()).await {
                 log::warn!("Background job log write failed: {error}");
                 log = None; // Keep draining even if the disk fills up.
             }
