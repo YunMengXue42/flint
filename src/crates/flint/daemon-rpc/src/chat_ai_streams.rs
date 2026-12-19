@@ -1013,20 +1013,33 @@ pub(crate) fn parse_remote_model_list(value: &Value) -> Option<Vec<RemoteChannel
             .or_else(|| entry.get("ownedBy"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let context_window = entry
-            .get("context_window")
-            .or_else(|| entry.get("contextWindow"))
-            .or_else(|| entry.get("inputTokenLimit"))
-            .or_else(|| entry.get("context_length"))
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                entry
-                    .get("limit")
-                    .and_then(|l| l.get("context"))
-                    .and_then(Value::as_u64)
-            })
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|v| *v > 0);
+        let context_window = [
+            entry.get("max_model_len").and_then(Value::as_u64),
+            entry.get("context_length").and_then(Value::as_u64),
+            entry.get("contextLength").and_then(Value::as_u64),
+            entry.get("max_context_length").and_then(Value::as_u64),
+            entry.get("context_window").and_then(Value::as_u64),
+            entry.get("contextWindow").and_then(Value::as_u64),
+            entry.get("inputTokenLimit").and_then(Value::as_u64),
+            entry.get("input_token_limit").and_then(Value::as_u64),
+            entry.get("max_input_tokens").and_then(Value::as_u64),
+            entry
+                .get("limits")
+                .and_then(|l| l.get("context"))
+                .and_then(Value::as_u64),
+            entry
+                .get("limit")
+                .and_then(|l| l.get("context"))
+                .and_then(Value::as_u64),
+            entry
+                .get("top_provider")
+                .and_then(|tp| tp.get("context_length"))
+                .and_then(Value::as_u64),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&v| v > 0)
+        .and_then(|v| u32::try_from(v).ok());
         models.push(RemoteChannelModel {
             id,
             display_name,
@@ -1815,6 +1828,16 @@ fn generate_omp_merged(
     Ok((content, Vec::new()))
 }
 
+pub(crate) const DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS: u32 = 200_000;
+pub(crate) const DETECTED_MAX_CONTEXT_METADATA_KEY: &str = "detected_max_context_window";
+
+pub(crate) fn default_flint_context_window(detected_max: Option<u32>) -> u32 {
+    match detected_max {
+        Some(v) if v > 0 => v.min(DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS),
+        _ => DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS,
+    }
+}
+
 fn build_flint_registry_snapshot_json(
     provider_id: &str,
     channel_id: &str,
@@ -1826,6 +1849,16 @@ fn build_flint_registry_snapshot_json(
     let entries: Vec<Value> = models
         .iter()
         .map(|m| {
+            let detected_max = m.context_window.filter(|&v| v > 0);
+            let mut metadata = Map::new();
+            metadata.insert("flint_channel_id".to_string(), json!(channel_id));
+            metadata.insert("flint_provider_id".to_string(), json!(provider_id));
+            if let Some(max_ctx) = detected_max {
+                metadata.insert(
+                    DETECTED_MAX_CONTEXT_METADATA_KEY.to_string(),
+                    json!(max_ctx),
+                );
+            }
             json!({
                 "id": format!("{provider_id}:{}", m.id),
                 "name": format!("{channel_name} / {}", m.label()),
@@ -1833,14 +1866,11 @@ fn build_flint_registry_snapshot_json(
                 "model_name": m.id,
                 "base_url": base_url,
                 "api_key": "",
-                "context_window": m.context_window,
+                "context_window": default_flint_context_window(detected_max),
                 "enabled": true,
                 "category": "general_chat",
                 "capabilities": ["text_chat"],
-                "metadata": {
-                    "flint_channel_id": channel_id,
-                    "flint_provider_id": provider_id
-                }
+                "metadata": Value::Object(metadata)
             })
         })
         .collect();
@@ -2997,9 +3027,13 @@ fn extract_entry_context_window(entry: &Value) -> Option<u32> {
     let candidates = [
         entry.get("max_model_len").and_then(Value::as_u64),
         entry.get("context_length").and_then(Value::as_u64),
+        entry.get("contextLength").and_then(Value::as_u64),
+        entry.get("max_context_length").and_then(Value::as_u64),
         entry.get("context_window").and_then(Value::as_u64),
         entry.get("contextWindow").and_then(Value::as_u64),
         entry.get("inputTokenLimit").and_then(Value::as_u64),
+        entry.get("input_token_limit").and_then(Value::as_u64),
+        entry.get("max_input_tokens").and_then(Value::as_u64),
         entry
             .get("limits")
             .and_then(|l| l.get("context"))

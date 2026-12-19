@@ -46,8 +46,20 @@ struct OpenAIModelEntry {
     max_model_len: Option<u64>,
     #[serde(default)]
     context_length: Option<u64>,
+    #[serde(default, rename = "contextLength")]
+    context_length_camel: Option<u64>,
+    #[serde(default)]
+    max_context_length: Option<u64>,
     #[serde(default)]
     context_window: Option<u64>,
+    #[serde(default, rename = "contextWindow")]
+    context_window_camel: Option<u64>,
+    #[serde(default)]
+    input_token_limit: Option<u64>,
+    #[serde(default, rename = "inputTokenLimit")]
+    input_token_limit_camel: Option<u64>,
+    #[serde(default)]
+    max_input_tokens: Option<u64>,
     #[serde(default)]
     limits: Option<OpenAIModelLimits>,
     #[serde(default)]
@@ -67,7 +79,13 @@ impl OpenAIModelEntry {
         [
             self.max_model_len,
             self.context_length,
+            self.context_length_camel,
+            self.max_context_length,
             self.context_window,
+            self.context_window_camel,
+            self.input_token_limit,
+            self.input_token_limit_camel,
+            self.max_input_tokens,
             self.limits.as_ref().and_then(|l| l.context),
             self.limit.as_ref().and_then(|l| l.context),
             self.top_provider.as_ref().and_then(|tp| tp.context_length),
@@ -910,5 +928,27 @@ mod tests {
         assert!(omit_off.get("reasoning_effort").is_none());
         assert!(omit_off.get("thinking").is_none());
         assert!(omit_off.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn openai_model_entry_extracts_extended_context_window_fields() {
+        let payload: super::OpenAIModelsResponse = serde_json::from_str(
+            r#"{
+                "data": [
+                    {"id": "camel-cw", "contextWindow": 1000000},
+                    {"id": "camel-input", "inputTokenLimit": 1048576},
+                    {"id": "snake-input", "input_token_limit": 262144},
+                    {"id": "max-input", "max_input_tokens": 500000},
+                    {"id": "camel-len", "contextLength": 128000}
+                ]
+            }"#,
+        )
+        .expect("parse openai models response");
+
+        assert_eq!(payload.data[0].resolved_context_window(), Some(1_000_000));
+        assert_eq!(payload.data[1].resolved_context_window(), Some(1_048_576));
+        assert_eq!(payload.data[2].resolved_context_window(), Some(262_144));
+        assert_eq!(payload.data[3].resolved_context_window(), Some(500_000));
+        assert_eq!(payload.data[4].resolved_context_window(), Some(128_000));
     }
 }

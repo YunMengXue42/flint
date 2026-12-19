@@ -25,7 +25,7 @@ export interface ModelDiscoveryOption {
   value: string;
   description?: string;
   source?: string;
-  /** Real context window reported by the provider; drives the draft default. */
+  /** Maximum context window reported by the provider or catalog; displayed for reference while new drafts default to min(200K, max). */
   contextWindow?: number;
   /** Embedding endpoints cannot host chat turns; they render tagged. */
   isEmbedding?: boolean;

@@ -4251,30 +4251,138 @@ fn register_channel_sync_commands(router: &mut DaemonRouter, store: Arc<ChatAiSt
                         .map(ToOwned::to_owned);
 
                     if target_id == "flint" {
+                        let provided_models: Vec<chat_ai_streams::RemoteChannelModel> = req
+                            .get("models")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|m| {
+                                        let id = get_non_empty_str(m, &["id"])?.to_string();
+                                        let display_name = get_non_empty_str(
+                                            m,
+                                            &["displayName", "display_name"],
+                                        )
+                                        .map(ToOwned::to_owned);
+                                        let owned_by =
+                                            get_non_empty_str(m, &["ownedBy", "owned_by"])
+                                                .map(ToOwned::to_owned);
+                                        let context_window =
+                                            get_u64(m, &["contextWindow", "context_window"])
+                                                .and_then(|v| u32::try_from(v).ok())
+                                                .filter(|v| *v > 0);
+                                        Some(chat_ai_streams::RemoteChannelModel {
+                                            id,
+                                            display_name,
+                                            owned_by,
+                                            context_window,
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let cached_models: Vec<chat_ai_streams::RemoteChannelModel> =
+                            if provided_models.is_empty() {
+                                if let Ok(parsed_protocol) =
+                                    chat_ai_streams::ChannelSyncProtocol::parse(protocol)
+                                {
+                                    let key = chat_ai_streams::channel_cache_key(
+                                        parsed_protocol,
+                                        base_url,
+                                        api_key,
+                                    );
+                                    store
+                                        .state
+                                        .lock()
+                                        .await
+                                        .channel_sync_models_cache
+                                        .get(&key)
+                                        .cloned()
+                                        .unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                provided_models
+                            };
+
                         let root = store.config_store.get_all().await;
                         let mut models = extract_models_array(&root);
                         for model_id in &selected_models {
                             let entry_id = format!("{channel_id}:{model_id}");
-                            let entry = json!({
-                                "id": entry_id,
-                                "name": format!("{channel_name} / {model_id}"),
-                                "provider": provider,
-                                "model_name": model_id,
-                                "base_url": base_url,
-                                "api_key": api_key,
-                                "enabled": true,
-                                "category": "general_chat",
-                                "capabilities": ["text_chat"],
-                                "metadata": {
-                                    "flint_provider_id": channel_id
-                                }
-                            });
+                            let detected_max = cached_models
+                                .iter()
+                                .find(|m| &m.id == model_id || m.id.eq_ignore_ascii_case(model_id))
+                                .and_then(|m| m.context_window)
+                                .filter(|&v| v > 0);
+                            let default_context =
+                                chat_ai_streams::default_flint_context_window(detected_max);
+
                             if let Some(pos) = models.iter().position(|m| {
                                 get_str(m, &["id"]) == Some(entry_id.as_str())
                             }) {
-                                models[pos] = entry;
+                                if let Some(existing) = models[pos].as_object_mut() {
+                                    existing.insert(
+                                        "name".to_string(),
+                                        json!(format!("{channel_name} / {model_id}")),
+                                    );
+                                    existing.insert("provider".to_string(), json!(provider));
+                                    existing.insert("model_name".to_string(), json!(model_id));
+                                    existing.insert("base_url".to_string(), json!(base_url));
+                                    existing.insert("api_key".to_string(), json!(api_key));
+                                    // Preserve any user-customized context window on re-sync.
+                                    let has_valid_context = existing
+                                        .get("context_window")
+                                        .and_then(Value::as_u64)
+                                        .is_some_and(|v| v > 0);
+                                    if !has_valid_context {
+                                        existing.insert(
+                                            "context_window".to_string(),
+                                            json!(default_context),
+                                        );
+                                    }
+                                    let meta = existing
+                                        .entry("metadata".to_string())
+                                        .or_insert_with(|| json!({}));
+                                    if !meta.is_object() {
+                                        *meta = json!({});
+                                    }
+                                    if let Some(meta_obj) = meta.as_object_mut() {
+                                        meta_obj.insert(
+                                            "flint_provider_id".to_string(),
+                                            json!(channel_id),
+                                        );
+                                        if let Some(max_ctx) = detected_max {
+                                            meta_obj.insert(
+                                                chat_ai_streams::DETECTED_MAX_CONTEXT_METADATA_KEY
+                                                    .to_string(),
+                                                json!(max_ctx),
+                                            );
+                                        }
+                                    }
+                                }
                             } else {
-                                models.push(entry);
+                                let mut meta = serde_json::Map::new();
+                                meta.insert("flint_provider_id".to_string(), json!(channel_id));
+                                if let Some(max_ctx) = detected_max {
+                                    meta.insert(
+                                        chat_ai_streams::DETECTED_MAX_CONTEXT_METADATA_KEY
+                                            .to_string(),
+                                        json!(max_ctx),
+                                    );
+                                }
+                                models.push(json!({
+                                    "id": entry_id,
+                                    "name": format!("{channel_name} / {model_id}"),
+                                    "provider": provider,
+                                    "model_name": model_id,
+                                    "base_url": base_url,
+                                    "api_key": api_key,
+                                    "context_window": default_context,
+                                    "enabled": true,
+                                    "category": "general_chat",
+                                    "capabilities": ["text_chat"],
+                                    "metadata": Value::Object(meta)
+                                }));
                             }
                         }
                         store

@@ -662,11 +662,71 @@
 
   &__context-window-warning {
     display: flex;
+    align-items: center;
     grid-column: 1 / -1;
     gap: var(--openbitfun-space-1);
     width: 100%;
     font-size: var(--openbitfun-type-meta-font-size);
     line-height: var(--openbitfun-type-meta-line-height);
+  }
+
+  &__context-window-description {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openbitfun-space-1);
+    width: 100%;
+  }
+
+  &__context-window-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--openbitfun-space-2);
+    width: 100%;
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+    color: var(--openbitfun-color-content-secondary);
+  }
+
+  &__context-window-detected {
+    color: var(--openbitfun-color-content-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__context-window-presets {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openbitfun-space-1);
+  }
+
+  &__context-window-preset-btn {
+    padding: 2px var(--openbitfun-space-2);
+    border: 1px solid var(--openbitfun-color-field-border);
+    border-radius: var(--openbitfun-radius-sm);
+    background: transparent;
+    color: var(--openbitfun-color-content-secondary);
+    font-size: var(--openbitfun-type-meta-font-size);
+    line-height: var(--openbitfun-type-meta-line-height);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition:
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+
+    &:hover {
+      border-color: var(--openbitfun-color-field-border-hover);
+      color: var(--openbitfun-color-content-primary);
+      background: var(--openbitfun-color-surface-subtle);
+    }
+
+    &.is-active {
+      border-color: var(--openbitfun-color-accent-default);
+      color: var(--openbitfun-color-accent-default);
+      background: var(--openbitfun-color-surface-subtle);
+    }
   }
 
   &__json-status {

@@ -306,6 +306,65 @@ fn flint_patch_is_key_free_and_stable() {
     assert!(patch.models.iter().all(|model| model.api_key.is_empty()));
     assert_eq!(patch.models[0].provider, "openai");
     assert_eq!(patch.models[0].context_window, Some(128_000));
+    assert_eq!(
+        patch.models[0]
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("detected_max_context_window"))
+            .and_then(|value| value.as_u64()),
+        Some(128_000)
+    );
+    assert_eq!(patch.models[1].context_window, Some(200_000));
+    assert_eq!(
+        patch.models[1]
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("detected_max_context_window")),
+        None
+    );
+}
+
+#[test]
+fn flint_patch_defaults_large_context_models_to_200k_while_recording_detected_max() {
+    let adapter = FlintRegistryAdapter::new();
+    let long_models = vec![
+        RemoteModelInfo {
+            id: "gpt-long".to_string(),
+            display_name: Some("GPT Long".to_string()),
+            owned_by: Some("acme".to_string()),
+            context_window: Some(1_050_000),
+        },
+        RemoteModelInfo {
+            id: "small-64k".to_string(),
+            display_name: None,
+            owned_by: None,
+            context_window: Some(64_000),
+        },
+    ];
+    let generated = adapter
+        .generate(None, &channel(), &long_models)
+        .expect("patch renders");
+    let patch: FlintRegistryPatch =
+        serde_json::from_str(&generated.content).expect("patch round-trips");
+
+    assert_eq!(patch.models[0].context_window, Some(200_000));
+    assert_eq!(
+        patch.models[0]
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("detected_max_context_window"))
+            .and_then(|value| value.as_u64()),
+        Some(1_050_000)
+    );
+    assert_eq!(patch.models[1].context_window, Some(64_000));
+    assert_eq!(
+        patch.models[1]
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("detected_max_context_window"))
+            .and_then(|value| value.as_u64()),
+        Some(64_000)
+    );
 }
 
 #[test]

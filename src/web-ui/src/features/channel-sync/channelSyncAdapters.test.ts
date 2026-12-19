@@ -213,8 +213,11 @@ describe('generateClaudeProfileJson', () => {
 });
 
 describe('generateFlintModelConfig', () => {
-  it('emits typed provider and model entries', () => {
-    const generated = generateFlintModelConfig(CHANNEL, MODELS);
+  it('emits typed provider and model entries with 200K default and detected max metadata', () => {
+    const generated = generateFlintModelConfig(CHANNEL, [
+      ...MODELS,
+      { id: 'acme-long', displayName: 'Acme Long', contextWindow: 1_050_000 },
+    ]);
     const parsed = JSON.parse(generated.content) as Record<string, any>;
 
     expect(parsed.channel).toMatchObject({
@@ -232,15 +235,32 @@ describe('generateFlintModelConfig', () => {
         enabled: true,
         category: 'chat',
         capabilities: ['text_chat'],
+        metadata: {
+          detected_max_context_window: 128000,
+        },
       },
       {
         name: 'acme-reason',
         provider: 'openai',
         base_url: 'https://gateway.example.com/v1',
         model_name: 'acme-reason',
+        context_window: 200000,
         enabled: true,
         category: 'chat',
         capabilities: ['text_chat'],
+      },
+      {
+        name: 'Acme Long',
+        provider: 'openai',
+        base_url: 'https://gateway.example.com/v1',
+        model_name: 'acme-long',
+        context_window: 200000,
+        enabled: true,
+        category: 'chat',
+        capabilities: ['text_chat'],
+        metadata: {
+          detected_max_context_window: 1050000,
+        },
       },
     ]);
   });

@@ -18,7 +18,11 @@ import { createLogger } from '@/shared/utils/logger';
 import { resolveCatalogContextWindow } from '../modelContextFallback';
 import type { ModelDiscoveryOption } from '../ModelDiscoveryPicker';
 import { resolveRequestUrl } from '../modelRequestUrl';
-import type { RemoteModelOption, SelectedModelDraft } from '../modelSettingsDraftHelpers';
+import {
+  NEW_MODEL_CONTEXT_WINDOW_TOKENS,
+  type RemoteModelOption,
+  type SelectedModelDraft,
+} from '../modelSettingsDraftHelpers';
 
 const log = createLogger('ModelSettingsDiscovery');
 
@@ -132,7 +136,7 @@ export function useRemoteModelDiscovery({
       base_url: resolvedBaseUrl,
       request_url: config.request_url || resolveRequestUrl(resolvedBaseUrl, resolvedProvider, resolvedModelName),
       model_name: resolvedModelName,
-      context_window: config.context_window || 300000,
+      context_window: config.context_window || NEW_MODEL_CONTEXT_WINDOW_TOKENS,
       max_tokens: config.max_tokens,
       temperature: config.temperature,
       top_p: config.top_p,

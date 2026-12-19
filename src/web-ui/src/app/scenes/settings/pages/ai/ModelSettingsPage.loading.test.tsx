@@ -1323,4 +1323,103 @@ describe('ModelSettingsPage loading and provider actions', () => {
       expect(container.querySelector('.openbitfun-model-settings__source-pill')?.textContent).toBe(otherModel.name);
     },
   );
+
+  it('defaults 1M remote models to 200K, caps 128K models at 128K, and lets users customize context upward', async () => {
+    vi.spyOn(aiApi, 'listModelsByConfig').mockResolvedValue([
+      { id: 'long-1m-model', display_name: 'Long 1M Model', context_window: 1_050_000 },
+      { id: 'small-128k-model', display_name: 'Small 128K Model', context_window: 128_000 },
+    ]);
+    vi.spyOn(aiApi, 'probeModelReasoningCapabilities').mockResolvedValue({
+      supported_reasoning_efforts: [],
+    } as never);
+    let persistedModels: AIModelConfig[] = [];
+    vi.spyOn(configManager, 'updateConfig').mockImplementation(
+      async <T,>(_path: string, transform: (current: T) => T) => {
+        persistedModels = transform(persistedModels as T) as unknown as AIModelConfig[];
+        return persistedModels as unknown as T;
+      },
+    );
+
+    await openNewProvider();
+    await inputValue(editor()!.querySelector<HTMLInputElement>('[data-testid="settings-model-provider-name-input"]')!, 'Custom Relay');
+    await inputValue(editor()!.querySelector<HTMLInputElement>('[data-testid="settings-model-base-url-input"]')!, 'https://relay.example.test/v1');
+    await inputValue(editor()!.querySelector<HTMLInputElement>('[data-testid="settings-model-api-key-input"]')!, 'sk-test-key');
+
+    // Open remote model discovery picker and select both 1M and 128K models.
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-select"]')!.click());
+    const longOption = document.querySelector<HTMLButtonElement>('[data-testid="settings-model-option"][data-model-id="long-1m-model"]')!;
+    const smallOption = document.querySelector<HTMLButtonElement>('[data-testid="settings-model-option"][data-model-id="small-128k-model"]')!;
+    await act(async () => longOption.click());
+    await act(async () => smallOption.click());
+    const doneBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="settings-model-discovery-dialog"] button')]
+      .find(element => element.textContent === copy('actions.done'))!;
+    await act(async () => doneBtn.click());
+
+    // Inspect the 1M model draft: defaults to 200K while displaying detected max 1,050,000.
+    const longRow = editor()!.querySelector<HTMLElement>('[data-testid="settings-model-selected-row"][data-model-name="long-1m-model"]')!;
+    await act(async () => longRow.querySelector<HTMLButtonElement>('[data-testid="settings-model-capsule-edit"]')!.click());
+    const contextInput = () => editor()!.querySelector<HTMLInputElement>(`input[aria-label="${copy('form.contextWindow')}"]`)!;
+    expect(contextInput().value).toBe(i18nService.formatNumber(200_000, { useGrouping: true }));
+    expect(editor()!.querySelector('[data-testid="settings-model-context-detected-max"]')?.textContent)
+      .toContain(i18nService.formatNumber(1_050_000, { useGrouping: true }));
+    expect(editor()!.querySelector('[data-testid="settings-model-context-above-default-hint"]')).toBeNull();
+    expect(editor()!.querySelector('[data-testid="settings-model-context-exceeds-max-warning"]')).toBeNull();
+
+    // One-click apply detected max (1,050,000) shows friendly >200K hint, no exceeds-max warning.
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-context-apply-max"]')!.click());
+    expect(contextInput().value).toBe(i18nService.formatNumber(1_050_000, { useGrouping: true }));
+    expect(editor()!.querySelector('[data-testid="settings-model-context-above-default-hint"]')).not.toBeNull();
+    expect(editor()!.querySelector('[data-testid="settings-model-context-exceeds-max-warning"]')).toBeNull();
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-save-btn"]')!.click());
+
+    // Inspect the 128K small-window model draft: capped at 128,000; raising above shows soft warning but saves.
+    const smallRow = editor()!.querySelector<HTMLElement>('[data-testid="settings-model-selected-row"][data-model-name="small-128k-model"]')!;
+    await act(async () => smallRow.querySelector<HTMLButtonElement>('[data-testid="settings-model-capsule-edit"]')!.click());
+    expect(contextInput().value).toBe(i18nService.formatNumber(128_000, { useGrouping: true }));
+    await act(async () => contextInput().focus());
+    await inputValue(contextInput(), '256000');
+    await act(async () => contextInput().blur());
+    expect(editor()!.querySelector('[data-testid="settings-model-context-exceeds-max-warning"]')).not.toBeNull();
+    expect(editor()!.querySelector('[data-testid="settings-model-context-above-default-hint"]')).not.toBeNull();
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-save-btn"]')!.click());
+
+    // Save provider and confirm persisted context windows + detected_max_context_window metadata.
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-save-btn"]')!.click());
+    expect(persistedModels).toHaveLength(2);
+    const savedLong = persistedModels.find(item => item.model_name === 'long-1m-model')!;
+    const savedSmall = persistedModels.find(item => item.model_name === 'small-128k-model')!;
+    expect(savedLong.context_window).toBe(1_050_000);
+    expect(savedLong.metadata?.detected_max_context_window).toBe(1_050_000);
+    expect(savedSmall.context_window).toBe(256_000);
+    expect(savedSmall.metadata?.detected_max_context_window).toBe(128_000);
+  });
+
+  it('preserves saved custom context window on reopen with clean dirty state', async () => {
+    const customSavedModel: AIModelConfig = {
+      ...model,
+      id: 'custom-512k-model',
+      model_name: 'gpt-custom-512k',
+      api_key: 'sk-existing',
+      context_window: 512_000,
+      metadata: { detected_max_context_window: 1_000_000 },
+    };
+    await act(async () => root.render(<ModelSettingsPage />));
+    await act(async () => {
+      reads.get('ai.models')!.resolve([customSavedModel]);
+      reads.get('ai.default_models')!.resolve({});
+    });
+
+    await act(async () => container.querySelector<HTMLButtonElement>(
+      `[data-config-id="${customSavedModel.id}"] button[aria-label="${copy('actions.edit')}"]`,
+    )!.click());
+    const contextInput = editor()!.querySelector<HTMLInputElement>(`input[aria-label="${copy('form.contextWindow')}"]`)!;
+    expect(contextInput.value).toBe(i18nService.formatNumber(512_000, { useGrouping: true }));
+    expect(editor()!.querySelector('[data-testid="settings-model-context-detected-max"]')?.textContent)
+      .toContain(i18nService.formatNumber(1_000_000, { useGrouping: true }));
+    expect(editorDraft().dirty).toBe(false);
+
+    await act(async () => editor()!.querySelector<HTMLButtonElement>('[data-testid="settings-model-context-apply-max"]')!.click());
+    expect(contextInput.value).toBe(i18nService.formatNumber(1_000_000, { useGrouping: true }));
+    expect(editorDraft().dirty).toBe(true);
+  });
 });

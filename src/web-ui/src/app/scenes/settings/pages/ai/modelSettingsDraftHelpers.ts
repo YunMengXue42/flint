@@ -27,8 +27,13 @@ import type {
   SubscriptionProvider,
 } from '@/infrastructure/config/types';
 import { canonicalReasoningConfig } from '@/infrastructure/config/utils/reasoningPresets';
+import {
+  DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+  normalizePositiveContextTokens,
+  readDetectedMaxContextFromMetadata,
+} from '@/shared/constants/modelContext';
 
-export const NEW_MODEL_CONTEXT_WINDOW_TOKENS = 200_000;
+export const NEW_MODEL_CONTEXT_WINDOW_TOKENS = DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS;
 
 /** Rows the preset picker shows before the user searches or expands the list. */
 export const COLLAPSED_PROVIDER_COUNT = 6;
@@ -50,6 +55,8 @@ export interface SelectedModelDraft {
   manualRequestFormat?: string;
   category: ModelCategory;
   contextWindow: number;
+  /** Provider/catalog detected maximum context window (informational; does not force default above 200K). */
+  detectedMaxContext?: number;
   contextWindowEdited?: boolean;
   maxTokens?: number;
   /** Undefined preserves the latest saved tags until the user edits this model. */
@@ -137,6 +144,9 @@ export function createModelDraft(
     category: overrides?.category ?? baseConfig?.category ?? 'general_chat',
     contextWindow:
       overrides?.contextWindow ?? baseConfig?.context_window ?? NEW_MODEL_CONTEXT_WINDOW_TOKENS,
+    detectedMaxContext:
+      normalizePositiveContextTokens(overrides?.detectedMaxContext)
+      ?? readDetectedMaxContextFromMetadata(baseConfig?.metadata),
     maxTokens: overrides?.maxTokens ?? baseConfig?.max_tokens,
     reasoning,
     requestSettings: overrides?.requestSettings ?? getModelEditorRequestSettings(baseConfig),
@@ -273,7 +283,7 @@ export function modelDraftHasUnsavedChanges(
     normalizeComparableString(draft.modelName) !== normalizeComparableString(persisted.model_name) ||
     (isOpenCodeApiKeyConfig(persisted) && draft.manualRequestFormat !== persisted.provider) ||
     draft.category !== (persisted.category ?? 'general_chat') ||
-    draft.contextWindow !== (persisted.context_window || 300000) ||
+    draft.contextWindow !== (persisted.context_window || NEW_MODEL_CONTEXT_WINDOW_TOKENS) ||
     draft.maxTokens !== persisted.max_tokens ||
     stableJson(normalizeChannelRouting(draft.channelRouting)) !==
       stableJson(normalizeChannelRouting(persisted.channel_routing)) ||

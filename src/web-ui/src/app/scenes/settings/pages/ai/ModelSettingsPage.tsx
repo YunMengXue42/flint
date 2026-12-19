@@ -115,7 +115,17 @@ import { getActiveSurfaceScope, onSurfaceActivated } from '@/infrastructure/peer
 import { ResponsesRequestSettingsFields } from '@/infrastructure/config/components/ResponsesRequestSettingsFields';
 import { usePeerDeviceModeOptional } from '@/infrastructure/peer-device/peerDeviceContextState';
 import { canEditAccountPoolsOnSurface, canEditChannelRoutingOnSurface, canQuerySubscriptionQuotaOnSurface, canQueryModelQuotaOnSurface, canQueryGrokQuotaOnSurface } from '@/infrastructure/peer-device/peerCapabilityResolution';
-import { LONG_CONTEXT_WARNING_THRESHOLD_TOKENS } from '@/shared/constants/modelContext';
+import {
+  buildContextWindowQuickPresets,
+  DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+  DETECTED_MAX_CONTEXT_METADATA_KEY,
+  formatCompactContextTokens,
+  MAX_MODEL_CONTEXT_WINDOW_INPUT_TOKENS,
+  MIN_MODEL_CONTEXT_WINDOW_TOKENS,
+  normalizePositiveContextTokens,
+  readDetectedMaxContextFromMetadata,
+  resolveDefaultModelContextWindow,
+} from '@/shared/constants/modelContext';
 import { useNotification } from '@/shared/notification-system';
 import type { ProviderRegion } from '@/shared/types';
 import { translateConnectionTestMessage } from '@/shared/utils/aiConnectionTestMessages';
@@ -649,7 +659,8 @@ const ModelSettingsPage: React.FC = () => {
   const createDraftsFromConfigs = (configs: AIModelConfigType[]) => (
     configs.map(config => createModelDraft(config.model_name, config, {
       configId: config.id,
-      contextWindow: config.context_window || 300000,
+      contextWindow: config.context_window || NEW_MODEL_CONTEXT_WINDOW_TOKENS,
+      detectedMaxContext: readDetectedMaxContextFromMetadata(config.metadata),
       maxTokens: config.max_tokens,
       reasoning: canonicalReasoningConfig(config),
     }))
@@ -792,13 +803,20 @@ const ModelSettingsPage: React.FC = () => {
           selectedProviderId,
           modelName,
         );
-        // A fetched model reports its real context window; models.dev (selected
-        // provider first, then cross-provider fallback for custom gateways)
-        // fills the gap. Nothing known keeps the 200K draft default.
+        // Remote /v1/models and models.dev provide the model's detected maximum
+        // context window; new model drafts default to 200K (or the smaller
+        // detected maximum) so users opt into longer context intentionally.
         const fetchedModel = remoteModelOptions.find(model => model.id === modelName);
+        const detectedMaxContext = normalizePositiveContextTokens(fetchedModel?.context_window)
+          ?? normalizePositiveContextTokens(catalogContextWindow)
+          ?? readDetectedMaxContextFromMetadata(baseConfig?.metadata);
+        const initialContextWindow = pinnedRowId && normalizePositiveContextTokens(baseConfig?.context_window)
+          ? normalizePositiveContextTokens(baseConfig?.context_window)!
+          : resolveDefaultModelContextWindow(detectedMaxContext);
         const draft = createModelDraft(modelName, draftBaseConfig, {
           configId: pinnedRowId,
-          contextWindow: fetchedModel?.context_window ?? catalogContextWindow,
+          contextWindow: initialContextWindow,
+          detectedMaxContext,
           // New selections start as multimodal; existing model edits retain their category.
           category: pinnedRowId ? (baseConfig?.category ?? 'general_chat') : 'multimodal',
         });
@@ -1174,7 +1192,8 @@ const ModelSettingsPage: React.FC = () => {
       setEditingConfig({ ...config, name: getProviderDisplayName(config) });
       setSelectedModelDrafts([
         createModelDraft(config.model_name, config, {
-          contextWindow: config.context_window || 300000,
+          contextWindow: config.context_window || NEW_MODEL_CONTEXT_WINDOW_TOKENS,
+          detectedMaxContext: readDetectedMaxContextFromMetadata(config.metadata),
           maxTokens: config.max_tokens,
           reasoning: canonicalReasoningConfig(config),
         })
@@ -1351,6 +1370,30 @@ const ModelSettingsPage: React.FC = () => {
           || (isOpenCodeApiKeyConfig(routeConfig) ? draft.manualRequestFormat : undefined)
           || existingModel?.provider || providerConfig.provider || 'openai';
         const modelBaseUrl = apiKeyRoute?.base_url || baseUrl;
+        const existingSavedModel = aiModels.find(model => model.id === id);
+        const detectedMaxContext = normalizePositiveContextTokens(
+          apiKeyModels.find(model => model.id === draft.modelName)?.context_window,
+        )
+          ?? normalizePositiveContextTokens(draft.detectedMaxContext)
+          ?? readDetectedMaxContextFromMetadata(existingSavedModel?.metadata)
+          ?? normalizePositiveContextTokens(
+            resolveCatalogContextWindow(
+              modelCatalog?.provider_catalog,
+              selectedProviderId,
+              draft.modelName,
+            ),
+          );
+        const baseMetadata: Record<string, unknown> = {
+          ...(providerConfig.metadata || {}),
+        };
+        delete baseMetadata[DETECTED_MAX_CONTEXT_METADATA_KEY];
+        const modelMetadata: Record<string, unknown> = {
+          ...baseMetadata,
+          [PROVIDER_INSTANCE_METADATA_KEY]: providerInstanceId,
+          ...(detectedMaxContext
+            ? { [DETECTED_MAX_CONTEXT_METADATA_KEY]: detectedMaxContext }
+            : {}),
+        };
         return {
           id,
           name: providerName,
@@ -1379,10 +1422,7 @@ const ModelSettingsPage: React.FC = () => {
             )
           ),
           recommended_for: providerConfig.recommended_for || [],
-          metadata: {
-            ...(providerConfig.metadata || {}),
-            [PROVIDER_INSTANCE_METADATA_KEY]: providerInstanceId,
-          },
+          metadata: modelMetadata,
           reasoning: toPersistedReasoningConfig(draft.reasoning),
           ...(draft.reasoning?.supported_reasoning_efforts?.length
             ? { supported_reasoning_efforts: draft.reasoning.supported_reasoning_efforts }
@@ -2033,12 +2073,122 @@ const ModelSettingsPage: React.FC = () => {
           savedModel,
         ) : undefined);
       const manualFormat = draft.manualRequestFormat || editingConfig.provider || 'openai';
-      const contextWarning = draft.contextWindowEdited && draft.contextWindow > LONG_CONTEXT_WARNING_THRESHOLD_TOKENS ? (
-        <span role="status" id={`model-context-warning-${draft.key}`} className="openbitfun-model-settings__warning-inline openbitfun-model-settings__context-window-warning">
-          <AlertTriangle size={14} />
-          <span>{t('form.contextWindowLongWarning')}</span>
-        </span>
-      ) : undefined;
+      const detectedMaxContext = normalizePositiveContextTokens(
+        remoteModelOptions.find(model => model.id === draft.modelName)?.context_window,
+      )
+        ?? normalizePositiveContextTokens(draft.detectedMaxContext)
+        ?? readDetectedMaxContextFromMetadata(savedModel?.metadata)
+        ?? normalizePositiveContextTokens(
+          resolveCatalogContextWindow(
+            modelCatalog?.provider_catalog,
+            selectedProviderId,
+            draft.modelName,
+          ),
+        );
+      const contextPresets = buildContextWindowQuickPresets(detectedMaxContext);
+      const showContextPresets = contextPresets.length > 1
+        || (contextPresets.length === 1 && draft.contextWindow !== contextPresets[0]);
+      const exceedsDetectedMax = detectedMaxContext !== undefined
+        && draft.contextWindow > detectedMaxContext;
+      const exceedsDefaultContext = draft.contextWindow > DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS;
+      const contextInputMax = Math.max(
+        MAX_MODEL_CONTEXT_WINDOW_INPUT_TOKENS,
+        detectedMaxContext ?? 0,
+        draft.contextWindow,
+      );
+      const contextDescribedByIds: string[] = [];
+      if (exceedsDetectedMax) {
+        contextDescribedByIds.push(`model-context-exceeds-max-${draft.key}`);
+      }
+      if (exceedsDefaultContext) {
+        contextDescribedByIds.push(`model-context-warning-${draft.key}`);
+      }
+      const contextDescription = (
+        <div className="openbitfun-model-settings__context-window-description">
+          {(detectedMaxContext !== undefined || showContextPresets) && (
+            <div
+              className="openbitfun-model-settings__context-window-meta"
+              data-testid="settings-model-context-meta"
+            >
+              {detectedMaxContext !== undefined && (
+                <span
+                  className="openbitfun-model-settings__context-window-detected"
+                  data-testid="settings-model-context-detected-max"
+                >
+                  {t('form.contextWindowDetectedMax', {
+                    max: i18nService.formatNumber(detectedMaxContext, {
+                      useGrouping: true,
+                      maximumFractionDigits: 0,
+                    }),
+                  })}
+                </span>
+              )}
+              {showContextPresets && (
+                <div
+                  className="openbitfun-model-settings__context-window-presets"
+                  data-testid="settings-model-context-presets"
+                >
+                  {contextPresets.map(preset => {
+                    const isDetectedMaxPreset = detectedMaxContext !== undefined
+                      && preset === detectedMaxContext
+                      && detectedMaxContext > DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS;
+                    const isActive = draft.contextWindow === preset;
+                    const compactLabel = formatCompactContextTokens(preset);
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`openbitfun-model-settings__context-window-preset-btn ${isActive ? 'is-active' : ''}`}
+                        aria-pressed={isActive}
+                        data-testid={isDetectedMaxPreset
+                          ? 'settings-model-context-apply-max'
+                          : `settings-model-context-preset-${preset}`}
+                        onClick={() => updateModelDraft(draft.key, {
+                          contextWindow: preset,
+                          contextWindowEdited: true,
+                        })}
+                      >
+                        {isDetectedMaxPreset
+                          ? t('form.contextWindowUseDetectedMax', { max: compactLabel })
+                          : compactLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          {exceedsDetectedMax && detectedMaxContext !== undefined && (
+            <span
+              role="status"
+              id={`model-context-exceeds-max-${draft.key}`}
+              data-testid="settings-model-context-exceeds-max-warning"
+              className="openbitfun-model-settings__warning-inline openbitfun-model-settings__context-window-warning"
+            >
+              <AlertTriangle size={14} />
+              <span>
+                {t('form.contextWindowExceedsDetectedMax', {
+                  max: i18nService.formatNumber(detectedMaxContext, {
+                    useGrouping: true,
+                    maximumFractionDigits: 0,
+                  }),
+                })}
+              </span>
+            </span>
+          )}
+          {exceedsDefaultContext && (
+            <span
+              role="status"
+              id={`model-context-warning-${draft.key}`}
+              data-testid="settings-model-context-above-default-hint"
+              className="openbitfun-model-settings__warning-inline openbitfun-model-settings__context-window-warning"
+            >
+              <AlertTriangle size={14} />
+              <span>{t('form.contextWindowAboveDefaultWarning')}</span>
+            </span>
+          )}
+        </div>
+      );
       const editReasoning = () => {
         reasoningPanelInitialRef.current = {
           key: draft.key,
@@ -2082,20 +2232,20 @@ const ModelSettingsPage: React.FC = () => {
             t('form.contextWindow'),
             <NumberInput
               aria-label={t('form.contextWindow')}
-              aria-describedby={contextWarning ? `model-context-warning-${draft.key}` : undefined}
+              aria-describedby={contextDescribedByIds.length > 0 ? contextDescribedByIds.join(' ') : undefined}
               className="openbitfun-model-settings__selected-model-context-input"
               value={draft.contextWindow}
               formatValue={value => i18nService.formatNumber(value, { useGrouping: true, maximumFractionDigits: 0 })}
               onValueChange={value => updateModelDraft(draft.key, { contextWindow: value, contextWindowEdited: true })}
-              min={32000}
-              max={2000000}
+              min={MIN_MODEL_CONTEXT_WINDOW_TOKENS}
+              max={contextInputMax}
               step={1000}
               size="sm"
               disableWheel
             />,
             {
               hint: t('form.contextWindowHint'),
-              description: contextWarning,
+              description: contextDescription,
               className: 'openbitfun-model-settings__context-window-row',
             },
           )}
@@ -3325,7 +3475,7 @@ const ModelSettingsPage: React.FC = () => {
             </div>
             <div className="openbitfun-model-settings__details-item">
               <span className="openbitfun-model-settings__details-label">{t('details.contextWindow')}</span>
-              <span className="openbitfun-model-settings__details-value">{config.context_window != null ? i18nService.formatNumber(config.context_window) : '128,000'}</span>
+              <span className="openbitfun-model-settings__details-value">{i18nService.formatNumber(config.context_window ?? NEW_MODEL_CONTEXT_WINDOW_TOKENS)}</span>
             </div>
             <div className="openbitfun-model-settings__details-item openbitfun-model-settings__details-item--wide">
               <span className="openbitfun-model-settings__details-label">{t('details.apiUrl')}</span>

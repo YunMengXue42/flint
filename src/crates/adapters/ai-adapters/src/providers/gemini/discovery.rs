@@ -19,8 +19,31 @@ struct GeminiModelEntry {
     name: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default, alias = "input_token_limit")]
+    input_token_limit: Option<u64>,
+    #[serde(default, alias = "context_window")]
+    context_window: Option<u64>,
+    #[serde(default, alias = "context_length")]
+    context_length: Option<u64>,
+    #[serde(default, alias = "max_model_len")]
+    max_model_len: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_null_as_default")]
     supported_generation_methods: Vec<String>,
+}
+
+impl GeminiModelEntry {
+    fn resolved_context_window(&self) -> Option<u32> {
+        [
+            self.input_token_limit,
+            self.context_window,
+            self.context_length,
+            self.max_model_len,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&value| value > 0)
+        .and_then(|value| u32::try_from(value).ok())
+    }
 }
 
 fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
@@ -58,6 +81,7 @@ pub(crate) async fn list_models(client: &AIClient) -> Result<Vec<RemoteModelInfo
                         .any(|method| method == "generateContent")
             })
             .map(|model| {
+                let context_window = model.resolved_context_window();
                 let id = model
                     .name
                     .strip_prefix("models/")
@@ -67,11 +91,41 @@ pub(crate) async fn list_models(client: &AIClient) -> Result<Vec<RemoteModelInfo
                     routing: None,
                     id,
                     display_name: model.display_name,
-                    context_window: None,
+                    context_window,
                     supported_reasoning_efforts: None,
                     is_embedding: None,
                 }
             })
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_input_token_limit_from_gemini_model_entries() {
+        let payload: GeminiModelsResponse = serde_json::from_str(
+            r#"{
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-pro",
+                        "displayName": "Gemini 2.5 Pro",
+                        "inputTokenLimit": 1048576,
+                        "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                        "name": "models/gemini-legacy",
+                        "input_token_limit": 128000,
+                        "supportedGenerationMethods": ["generateContent"]
+                    }
+                ]
+            }"#,
+        )
+        .expect("parse gemini models");
+
+        assert_eq!(payload.models[0].resolved_context_window(), Some(1_048_576));
+        assert_eq!(payload.models[1].resolved_context_window(), Some(128_000));
+    }
 }

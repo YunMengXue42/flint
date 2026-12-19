@@ -1,6 +1,11 @@
 import { diffLines } from 'diff';
 import { parseDocument } from 'yaml';
 
+import {
+  DETECTED_MAX_CONTEXT_METADATA_KEY,
+  resolveDefaultModelContextWindow,
+} from '@/shared/constants/modelContext';
+
 import type {
   ChannelDraft,
   ChannelDraftErrors,
@@ -399,16 +404,24 @@ export function generateFlintModelConfig(
       apiKey: channel.apiKey.trim(),
     },
     models: models.map(model => {
-      const context = modelContext(model);
+      const detectedMaxContext = modelContext(model);
+      const contextWindow = resolveDefaultModelContextWindow(detectedMaxContext);
       return {
         name: model.displayName?.trim() || model.id,
         provider: FLINT_PROVIDER_BY_PROTOCOL[channel.protocol],
         base_url: normalizeBaseUrl(channel.baseUrl),
         model_name: model.id,
-        ...(context ? { context_window: context } : {}),
+        context_window: contextWindow,
         enabled: true,
         category: 'chat',
         capabilities: ['text_chat'],
+        ...(detectedMaxContext
+          ? {
+              metadata: {
+                [DETECTED_MAX_CONTEXT_METADATA_KEY]: detectedMaxContext,
+              },
+            }
+          : {}),
       };
     }),
   };

@@ -355,20 +355,33 @@ pub fn parse_model_list(value: &Value) -> Option<Vec<RemoteModelInfo>> {
             .or_else(|| entry.get("ownedBy"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let context_window = entry
-            .get("context_window")
-            .or_else(|| entry.get("contextWindow"))
-            .or_else(|| entry.get("inputTokenLimit"))
-            .or_else(|| entry.get("context_length"))
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                entry
-                    .get("limit")
-                    .and_then(|limit| limit.get("context"))
-                    .and_then(Value::as_u64)
-            })
-            .and_then(|value| u32::try_from(value).ok())
-            .filter(|value| *value > 0);
+        let context_window = [
+            entry.get("max_model_len").and_then(Value::as_u64),
+            entry.get("context_length").and_then(Value::as_u64),
+            entry.get("contextLength").and_then(Value::as_u64),
+            entry.get("max_context_length").and_then(Value::as_u64),
+            entry.get("context_window").and_then(Value::as_u64),
+            entry.get("contextWindow").and_then(Value::as_u64),
+            entry.get("inputTokenLimit").and_then(Value::as_u64),
+            entry.get("input_token_limit").and_then(Value::as_u64),
+            entry.get("max_input_tokens").and_then(Value::as_u64),
+            entry
+                .get("limits")
+                .and_then(|limit| limit.get("context"))
+                .and_then(Value::as_u64),
+            entry
+                .get("limit")
+                .and_then(|limit| limit.get("context"))
+                .and_then(Value::as_u64),
+            entry
+                .get("top_provider")
+                .and_then(|provider| provider.get("context_length"))
+                .and_then(Value::as_u64),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&value| value > 0)
+        .and_then(|value| u32::try_from(value).ok());
         models.push(RemoteModelInfo {
             id,
             display_name,
@@ -426,6 +439,21 @@ mod unit_tests {
         assert_eq!(models[0].id, "gemini-pro");
         assert_eq!(models[0].display_name.as_deref(), Some("Gemini Pro"));
         assert_eq!(models[0].context_window, Some(128000));
+
+        let extended: Value = serde_json::from_str(
+            r#"{"data":[
+                {"id":"vllm-long","max_model_len":1048576},
+                {"id":"snake-input","input_token_limit":262144},
+                {"id":"anthropic-proxy","max_input_tokens":1000000},
+                {"id":"openrouter-style","top_provider":{"context_length":1050000}}
+            ]}"#,
+        )
+        .unwrap();
+        let models = parse_model_list(&extended).unwrap();
+        assert_eq!(models[0].context_window, Some(1_048_576));
+        assert_eq!(models[1].context_window, Some(262_144));
+        assert_eq!(models[2].context_window, Some(1_000_000));
+        assert_eq!(models[3].context_window, Some(1_050_000));
     }
 
     #[test]

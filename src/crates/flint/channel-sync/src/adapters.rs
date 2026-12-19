@@ -1022,11 +1022,40 @@ fn build_flint_patch(channel: &ChannelDraft, models: &[RemoteModelInfo]) -> Flin
     }
 }
 
+/// Default context window assigned to newly synced Flint models.
+///
+/// Models with larger detected limits (e.g. 1M) still start at 200K so users
+/// opt into higher cost/latency explicitly, while smaller models stay capped at
+/// their detected maximum.
+pub const DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS: u32 = 200_000;
+
+/// Metadata key storing the provider-reported maximum context window on a Flint
+/// model config so settings UI can show it and allow upward customization.
+pub const DETECTED_MAX_CONTEXT_METADATA_KEY: &str = "detected_max_context_window";
+
+pub fn default_flint_context_window(detected_max: Option<u32>) -> u32 {
+    match detected_max {
+        Some(value) if value > 0 => value.min(DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS),
+        _ => DEFAULT_FLINT_CONTEXT_WINDOW_TOKENS,
+    }
+}
+
 fn flint_model_config(
     provider_id: &str,
     channel: &ChannelDraft,
     model: &RemoteModelInfo,
 ) -> FlintModelConfigPatch {
+    let detected_max = model.context_window.filter(|&value| value > 0);
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("flint_channel_id".to_string(), json!(channel.id));
+    metadata.insert("flint_provider_id".to_string(), json!(provider_id));
+    if let Some(max_context) = detected_max {
+        metadata.insert(
+            DETECTED_MAX_CONTEXT_METADATA_KEY.to_string(),
+            json!(max_context),
+        );
+    }
+
     FlintModelConfigPatch {
         id: model_registry_id(provider_id, &model.id),
         name: model.label().to_string(),
@@ -1035,14 +1064,11 @@ fn flint_model_config(
         base_url: channel.normalized_base_url(),
         // The desktop command injects the request secret before persisting.
         api_key: String::new(),
-        context_window: model.context_window,
+        context_window: Some(default_flint_context_window(detected_max)),
         enabled: true,
         category: "general_chat".to_string(),
         capabilities: vec!["text_chat".to_string()],
-        metadata: Some(json!({
-            "flint_channel_id": channel.id,
-            "flint_provider_id": provider_id,
-        })),
+        metadata: Some(Value::Object(metadata)),
     }
 }
 

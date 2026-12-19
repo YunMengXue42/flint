@@ -1,6 +1,6 @@
 //! Desktop Tauri commands for Multi-ACP Channel Sync.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use openbitfun_core::flint_channel_sync::{
@@ -12,6 +12,22 @@ use openbitfun_core::service::config::types::{AIModelConfig, ModelCapability, Mo
 use tauri::State;
 
 use crate::api::AppState;
+
+fn merge_metadata(
+    existing: Option<serde_json::Value>,
+    patch: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (existing, patch) {
+        (Some(serde_json::Value::Object(mut base)), Some(serde_json::Value::Object(incoming))) => {
+            for (key, value) in incoming {
+                base.insert(key, value);
+            }
+            Some(serde_json::Value::Object(base))
+        }
+        (_, Some(incoming)) => Some(incoming),
+        (existing, None) => existing,
+    }
+}
 
 fn into_ai_model_config(patch: FlintModelConfigPatch, api_key: String) -> AIModelConfig {
     let category = serde_json::from_value(serde_json::Value::String(patch.category))
@@ -38,6 +54,30 @@ fn into_ai_model_config(patch: FlintModelConfigPatch, api_key: String) -> AIMode
         },
         metadata: patch.metadata,
         ..AIModelConfig::default()
+    }
+}
+
+fn merge_flint_model_patch(
+    existing: Option<&AIModelConfig>,
+    patch: FlintModelConfigPatch,
+    api_key: String,
+) -> AIModelConfig {
+    if let Some(current) = existing {
+        let mut updated = current.clone();
+        updated.name = patch.name;
+        updated.provider = patch.provider;
+        updated.model_name = patch.model_name;
+        updated.base_url = patch.base_url;
+        updated.api_key = api_key;
+        // Preserve user-customized context window when re-syncing an existing model.
+        updated.context_window = current
+            .context_window
+            .filter(|&value| value > 0)
+            .or(patch.context_window);
+        updated.metadata = merge_metadata(current.metadata.clone(), patch.metadata);
+        updated
+    } else {
+        into_ai_model_config(patch, api_key)
     }
 }
 
@@ -100,7 +140,7 @@ pub async fn flint_channel_sync_apply(
             .get_ai_models()
             .await
             .map_err(|error| error.to_string())?;
-        let registered: HashSet<String> = existing_models
+        let registered: HashMap<String, AIModelConfig> = existing_models
             .into_iter()
             .filter(|model| {
                 model
@@ -110,13 +150,14 @@ pub async fn flint_channel_sync_apply(
                     .and_then(|value| value.as_str())
                     == Some(patch.provider_id.as_str())
             })
-            .map(|model| model.id)
+            .map(|model| (model.id.clone(), model))
             .collect();
 
         for model_patch in patch.models {
-            let model = into_ai_model_config(model_patch, secret.clone());
-            let model_id = model.id.clone();
-            if registered.contains(&model_id) {
+            let model_id = model_patch.id.clone();
+            let existing = registered.get(&model_id);
+            let model = merge_flint_model_patch(existing, model_patch, secret.clone());
+            if existing.is_some() {
                 state
                     .config_service
                     .update_ai_model(&model_id, model)
@@ -133,4 +174,70 @@ pub async fn flint_channel_sync_apply(
     }
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resync_preserves_user_customized_context_window_and_updates_detected_max() {
+        let existing = AIModelConfig {
+            id: "flint-acme-gpt-5".to_string(),
+            name: "Old Name".to_string(),
+            provider: "openai".to_string(),
+            model_name: "gpt-5".to_string(),
+            base_url: "https://old.example/v1".to_string(),
+            api_key: "old-key".to_string(),
+            context_window: Some(512_000),
+            max_tokens: Some(32_000),
+            enabled: false,
+            metadata: Some(json!({
+                "flint_provider_id": "acme",
+                "user_tags": ["preferred"],
+            })),
+            ..AIModelConfig::default()
+        };
+
+        let patch = FlintModelConfigPatch {
+            id: "flint-acme-gpt-5".to_string(),
+            name: "GPT 5".to_string(),
+            provider: "openai".to_string(),
+            model_name: "gpt-5".to_string(),
+            base_url: "https://new.example/v1".to_string(),
+            api_key: String::new(),
+            context_window: Some(200_000),
+            enabled: true,
+            category: "general_chat".to_string(),
+            capabilities: vec!["text_chat".to_string()],
+            metadata: Some(json!({
+                "flint_channel_id": "acme",
+                "flint_provider_id": "acme",
+                "detected_max_context_window": 1_050_000,
+            })),
+        };
+
+        let merged = merge_flint_model_patch(Some(&existing), patch, "new-key".to_string());
+        assert_eq!(merged.context_window, Some(512_000));
+        assert_eq!(merged.max_tokens, Some(32_000));
+        assert!(!merged.enabled);
+        assert_eq!(merged.base_url, "https://new.example/v1");
+        assert_eq!(merged.api_key, "new-key");
+        assert_eq!(
+            merged
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("detected_max_context_window"))
+                .and_then(|v| v.as_u64()),
+            Some(1_050_000)
+        );
+        assert_eq!(
+            merged
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("user_tags")),
+            Some(&json!(["preferred"]))
+        );
+    }
 }
