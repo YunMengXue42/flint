@@ -110,6 +110,8 @@ pub struct SkillMarketListRequest {
     pub limit: Option<u32>,
     #[serde(default)]
     pub include_diagnostics: bool,
+    #[serde(default)]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +121,8 @@ pub struct SkillMarketSearchRequest {
     pub limit: Option<u32>,
     #[serde(default)]
     pub include_diagnostics: bool,
+    #[serde(default)]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +203,8 @@ pub struct SkillMarketItem {
     pub install_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 /// Legacy clients continue to receive an array unless diagnostics are requested.
@@ -1745,9 +1751,14 @@ pub async fn list_skill_market(
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty());
-    fetch_configured_skill_markets(&market, query, normalize_market_limit(request.limit))
-        .await
-        .response(request.include_diagnostics)
+    fetch_configured_skill_markets_for_source(
+        &market,
+        query,
+        normalize_market_limit(request.limit),
+        request.source_id.as_deref(),
+    )
+    .await
+    .response(request.include_diagnostics)
 }
 
 #[tauri::command]
@@ -1767,10 +1778,11 @@ pub async fn search_skill_market(
         .get_config(Some("app.skill_market"))
         .await
         .map_err(|e| e.to_string())?;
-    fetch_configured_skill_markets(
+    fetch_configured_skill_markets_for_source(
         &market,
         Some(request.query.trim()),
         normalize_market_limit(request.limit),
+        request.source_id.as_deref(),
     )
     .await
     .response(request.include_diagnostics)
@@ -2006,16 +2018,27 @@ fn resolve_market_installation(
     Err("Marketplace changed or is disabled. Refresh marketplace results and retry.".into())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn fetch_configured_skill_markets(
     market: &SkillMarketConfig,
     query: Option<&str>,
     limit: u32,
 ) -> SkillMarketResults {
+    fetch_configured_skill_markets_for_source(market, query, limit, None).await
+}
+
+async fn fetch_configured_skill_markets_for_source(
+    market: &SkillMarketConfig,
+    query: Option<&str>,
+    limit: u32,
+    source_id: Option<&str>,
+) -> SkillMarketResults {
+    let target_source_id = source_id.map(str::trim).filter(|id| !id.is_empty());
     let mut tasks = JoinSet::new();
     for (index, source) in market
         .sources
         .iter()
-        .filter(|s| s.enabled)
+        .filter(|s| s.enabled && target_source_id.is_none_or(|target| s.id == target))
         .cloned()
         .enumerate()
     {
@@ -2098,6 +2121,7 @@ async fn fetch_market_source(
                         source: base.clone(),
                         installs: 0,
                         market_name: None,
+                        source_id: None,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -2106,6 +2130,7 @@ async fn fetch_market_source(
     };
     for item in &mut items {
         item.market_name = Some(source.name.clone());
+        item.source_id = Some(source.id.clone());
         if source.provider == "skills-sh" {
             item.install_id = format!("skills-sh:{base}#{}", item.install_id);
         }
@@ -2179,6 +2204,7 @@ async fn fetch_skill_market(
             url: format!("{}/{}", base_url, raw.id.trim_start_matches('/')),
             install_id,
             market_name: None,
+            source_id: None,
         });
     }
 
