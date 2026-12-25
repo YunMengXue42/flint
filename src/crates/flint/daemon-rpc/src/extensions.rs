@@ -7051,11 +7051,13 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     .and_then(|v| u32::try_from(v).ok());
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                let source_id = param_str(req, "sourceId", "source_id").map(str::to_string);
                 crate::skill_market_bridge::list_skill_market(
                     &store.config_store,
                     query.as_deref(),
                     limit,
                     include_diagnostics,
+                    source_id.as_deref(),
                 )
                 .await
             }
@@ -7076,11 +7078,13 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     .and_then(|v| u32::try_from(v).ok());
                 let include_diagnostics =
                     param_bool(req, "includeDiagnostics", "include_diagnostics").unwrap_or(false);
+                let source_id = param_str(req, "sourceId", "source_id").map(str::to_string);
                 crate::skill_market_bridge::search_skill_market(
                     &store.config_store,
                     &query,
                     limit,
                     include_diagnostics,
+                    source_id.as_deref(),
                 )
                 .await
             }

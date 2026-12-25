@@ -7,8 +7,17 @@ export interface SkillReceipt {
   isBuiltin: boolean; installationId?: string; installationSource?: string; importOrigin?: { importId: string };
 }
 export interface Inventory { skills: SkillReceipt[]; safeRemoval: boolean }
-export interface MarketItem { installId: string; name: string; source: string; description: string; marketName?: string }
+export interface MarketItem {
+  installId: string;
+  name: string;
+  source: string;
+  description: string;
+  marketName?: string;
+  sourceId?: string;
+  url?: string;
+}
 export interface MarketResults { skills: MarketItem[]; sourceErrors: string[] }
+export interface SearchMarketOptions { signal?: AbortSignal; sourceId?: string }
 
 function scopeArgs(scope: WorkspaceScopeInput) {
   return {
@@ -24,12 +33,31 @@ export async function readInventory(scope: WorkspaceScopeInput, signal?: AbortSi
   return { skills, safeRemoval: !Array.isArray(res) && (res.importOperationsVersion ?? 0) >= 3 };
 }
 
-export async function searchMarket(query: string, signal?: AbortSignal): Promise<MarketResults> {
-  const results = await daemonSdk.rpc.invoke<MarketResults>(query.trim() ? 'search_skill_market' : 'list_skill_market',
-    { request: { query: query.trim(), limit: 36, includeDiagnostics: true } }, { idempotent: true, timeoutTier: 'heavy', signal });
+export async function searchMarket(
+  query: string,
+  options?: AbortSignal | SearchMarketOptions,
+): Promise<MarketResults> {
+  const signal = options instanceof AbortSignal ? options : options?.signal;
+  const sourceId = options instanceof AbortSignal ? undefined : options?.sourceId?.trim() || undefined;
+  const trimmed = query.trim();
+  const results = await daemonSdk.rpc.invoke<MarketResults>(
+    trimmed ? 'search_skill_market' : 'list_skill_market',
+    { request: { query: trimmed, limit: 36, includeDiagnostics: true, ...(sourceId ? { sourceId } : {}) } },
+    { idempotent: true, timeoutTier: 'heavy', signal },
+  );
   if (!Array.isArray(results?.skills) || !results.skills.every(s => typeof s?.installId === 'string' && typeof s.name === 'string') ||
       !Array.isArray(results.sourceErrors) || !results.sourceErrors.every(s => typeof s === 'string')) throw new Error('市场返回了无效的搜索结果');
   return results;
+}
+export function safeMarketUrl(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
 }
 export const qualifiedId = (id: string) => /^(?:skillhub|skills-sh):[^#]+#.+$/.test(id);
 export function canRemove(row: SkillReceipt | undefined, safeRemoval: boolean): row is SkillReceipt {

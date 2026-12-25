@@ -72,6 +72,8 @@ pub struct SkillMarketItem {
     pub install_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -734,11 +736,21 @@ pub async fn fetch_configured_skill_markets(
     query: Option<&str>,
     limit: u32,
 ) -> SkillMarketResults {
+    fetch_configured_skill_markets_for_source(market, query, limit, None).await
+}
+
+pub async fn fetch_configured_skill_markets_for_source(
+    market: &SkillMarketConfig,
+    query: Option<&str>,
+    limit: u32,
+    source_id: Option<&str>,
+) -> SkillMarketResults {
+    let target_source_id = source_id.map(str::trim).filter(|id| !id.is_empty());
     let mut tasks = JoinSet::new();
     for (index, source) in market
         .sources
         .iter()
-        .filter(|s| s.enabled)
+        .filter(|s| s.enabled && target_source_id.is_none_or(|target| s.id == target))
         .cloned()
         .enumerate()
     {
@@ -821,6 +833,7 @@ async fn fetch_market_source(
                         source: base.clone(),
                         installs: 0,
                         market_name: None,
+                        source_id: None,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -829,6 +842,7 @@ async fn fetch_market_source(
     };
     for item in &mut items {
         item.market_name = Some(source.name.clone());
+        item.source_id = Some(source.id.clone());
         if source.provider == "skills-sh" {
             item.install_id = format!("skills-sh:{base}#{}", item.install_id);
         }
@@ -904,6 +918,7 @@ async fn fetch_skills_sh_market(
             url: item_url,
             install_id,
             market_name: None,
+            source_id: None,
         });
     }
 
@@ -1146,12 +1161,18 @@ pub async fn list_skill_market(
     query: Option<&str>,
     limit: Option<u32>,
     include_diagnostics: bool,
+    source_id: Option<&str>,
 ) -> Result<Value, String> {
     let market = load_skill_market_config(config_store).await;
     let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-    fetch_configured_skill_markets(&market, trimmed, normalize_market_limit(limit))
-        .await
-        .into_response_value(include_diagnostics)
+    fetch_configured_skill_markets_for_source(
+        &market,
+        trimmed,
+        normalize_market_limit(limit),
+        source_id,
+    )
+    .await
+    .into_response_value(include_diagnostics)
 }
 
 pub async fn search_skill_market(
@@ -1159,6 +1180,7 @@ pub async fn search_skill_market(
     query: &str,
     limit: Option<u32>,
     include_diagnostics: bool,
+    source_id: Option<&str>,
 ) -> Result<Value, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -1169,9 +1191,14 @@ pub async fn search_skill_market(
         .into_response_value(include_diagnostics);
     }
     let market = load_skill_market_config(config_store).await;
-    fetch_configured_skill_markets(&market, Some(trimmed), normalize_market_limit(limit))
-        .await
-        .into_response_value(include_diagnostics)
+    fetch_configured_skill_markets_for_source(
+        &market,
+        Some(trimmed),
+        normalize_market_limit(limit),
+        source_id,
+    )
+    .await
+    .into_response_value(include_diagnostics)
 }
 
 fn summarize_command_output(stdout: &str, stderr: &str) -> String {
@@ -2292,23 +2319,49 @@ mod tests {
             .await
             .unwrap();
 
-        // 1. Discovery interleaves both markets
-        let diag = list_skill_market(&cfg_store, Some("deploy"), Some(10), true)
+        // 1. Discovery interleaves both markets and populates sourceId
+        let diag = list_skill_market(&cfg_store, Some("deploy"), Some(10), true, None)
             .await
             .expect("list_skill_market should succeed");
         assert_eq!(diag["sourceErrors"].as_array().unwrap().len(), 0);
         let skills = diag["skills"].as_array().unwrap();
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0]["marketName"], "Mock Skills.sh");
+        assert_eq!(skills[0]["sourceId"], "mock-skills-sh");
         assert_eq!(skills[1]["marketName"], "Mock SkillHub");
+        assert_eq!(skills[1]["sourceId"], "mock-hub");
         let hub_install_id = skills[1]["installId"].as_str().unwrap().to_string();
         assert_eq!(
             hub_install_id,
             format!("skillhub:{base_url}#ops--deploy-helper")
         );
 
+        // 1b. Filtering by sourceId returns only the requested source
+        let hub_only =
+            list_skill_market(&cfg_store, Some("deploy"), Some(10), true, Some("mock-hub"))
+                .await
+                .expect("filtered list_skill_market should succeed");
+        let hub_skills = hub_only["skills"].as_array().unwrap();
+        assert_eq!(hub_skills.len(), 1);
+        assert_eq!(hub_skills[0]["sourceId"], "mock-hub");
+        assert_eq!(hub_skills[0]["marketName"], "Mock SkillHub");
+
+        let sh_only = search_skill_market(
+            &cfg_store,
+            "deploy",
+            Some(10),
+            true,
+            Some("mock-skills-sh"),
+        )
+        .await
+        .expect("filtered search_skill_market should succeed");
+        let sh_skills = sh_only["skills"].as_array().unwrap();
+        assert_eq!(sh_skills.len(), 1);
+        assert_eq!(sh_skills[0]["sourceId"], "mock-skills-sh");
+        assert_eq!(sh_skills[0]["marketName"], "Mock Skills.sh");
+
         // 2. Empty search query short-circuits cleanly
-        let empty = search_skill_market(&cfg_store, "   ", Some(10), false)
+        let empty = search_skill_market(&cfg_store, "   ", Some(10), false, None)
             .await
             .expect("empty search returns []");
         assert_eq!(empty, serde_json::json!([]));
@@ -2405,6 +2458,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
+        ensure_rustls_crypto_provider();
         let client = Client::builder().build().unwrap();
         let url = format!("http://{addr}/acme/huge");
         let desc = fetch_description_from_skill_page(&client, &url).await;

@@ -282,7 +282,17 @@ impl Default for SkillMarketSource {
 impl Default for SkillMarketConfig {
     fn default() -> Self {
         Self {
-            sources: vec![SkillMarketSource::default()],
+            sources: vec![
+                SkillMarketSource {
+                    id: "kejike-skill".into(),
+                    name: "Kejike Skill 库".into(),
+                    provider: "skillhub".into(),
+                    url: "https://skill.kejike.top".into(),
+                    enabled: true,
+                    api_token: String::new(),
+                },
+                SkillMarketSource::default(),
+            ],
         }
     }
 }
@@ -3365,9 +3375,18 @@ mod tests {
         let mut value = serde_json::to_value(GlobalConfig::default()).unwrap();
         value["app"].as_object_mut().unwrap().remove("skill_market");
         let mut config: GlobalConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(config.app.skill_market.sources.len(), 1);
-        assert_eq!(config.app.skill_market.sources[0].url, "https://skills.sh");
+        assert_eq!(config.app.skill_market.sources.len(), 2);
+        assert_eq!(config.app.skill_market.sources[0].id, "kejike-skill");
+        assert_eq!(config.app.skill_market.sources[0].name, "Kejike Skill 库");
+        assert_eq!(config.app.skill_market.sources[0].provider, "skillhub");
+        assert_eq!(
+            config.app.skill_market.sources[0].url,
+            "https://skill.kejike.top"
+        );
         assert!(config.app.skill_market.sources[0].enabled);
+        assert_eq!(config.app.skill_market.sources[1].id, "skills-sh");
+        assert_eq!(config.app.skill_market.sources[1].url, "https://skills.sh");
+        assert!(config.app.skill_market.sources[1].enabled);
         config.app.skill_market = serde_json::from_value(serde_json::json!({
             "provider": "skillhub", "skillhub_url": "https://skills.example/hub", "api_token": "test-token"
         })).unwrap();
@@ -3402,7 +3421,10 @@ mod tests {
             serde_json::from_value(old_payload["app"].clone()).unwrap();
         assert_eq!(upgraded.language, config.app.language);
         assert_eq!(upgraded.telemetry, config.app.telemetry);
-        assert_eq!(upgraded.skill_market.sources[0].provider, "skills-sh");
+        assert_eq!(upgraded.skill_market.sources.len(), 2);
+        assert_eq!(upgraded.skill_market.sources[0].id, "kejike-skill");
+        assert_eq!(upgraded.skill_market.sources[0].provider, "skillhub");
+        assert_eq!(upgraded.skill_market.sources[1].provider, "skills-sh");
     }
 
     #[test]
