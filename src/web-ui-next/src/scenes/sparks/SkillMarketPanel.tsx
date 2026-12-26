@@ -1,23 +1,49 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, RefreshCw } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  Copy,
+  ExternalLink,
+  Flame,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Star,
+  X,
+} from 'lucide-react';
 import type { WorkspaceScopeInput } from '@/domains/stores/orchestrationStore';
 import { Badge, Button, Card, Input, NativeSelect, Progress, ToggleGroup, ToggleGroupItem } from '@/ui';
 import {
+  fetchMarketCategories,
+  fetchMarketDetail,
+  formatStars,
   installSkill,
   qualifiedId,
   safeMarketUrl,
   searchMarket,
   type InstallLevel,
   type Inventory,
+  type MarketBoard,
+  type MarketCategoriesResponse,
   type MarketItem,
   type MarketResults,
+  type MarketSkillDetail,
 } from './skillMarket';
 
 interface Props {
-  scope: WorkspaceScopeInput; inventory: Inventory | null; onChanged: () => Promise<void>;
+  scope: WorkspaceScopeInput;
+  inventory: Inventory | null;
+  onChanged: () => Promise<void>;
 }
 
 const ALL_SOURCES = '__all__';
+const ALL_CATEGORIES = 'all';
+
+const BOARD_OPTIONS: Array<{ id: MarketBoard; label: string; icon: typeof Flame }> = [
+  { id: 'hot', label: '综合热榜', icon: Flame },
+  { id: 'featured', label: '官方精选', icon: Sparkles },
+  { id: 'stars', label: '星标人气', icon: Star },
+];
 
 function itemSourceKey(item: MarketItem): string {
   return item.sourceId?.trim() || item.marketName?.trim() || item.source;
@@ -27,8 +53,41 @@ function itemSourceLabel(item: MarketItem): string {
   return item.marketName?.trim() || item.source;
 }
 
+function rankBadgeClass(rank: number): string {
+  if (rank === 1) return 'border-amber-400/60 bg-amber-400/15 text-amber-300';
+  if (rank === 2) return 'border-slate-300/50 bg-slate-300/15 text-slate-200';
+  if (rank === 3) return 'border-orange-400/50 bg-orange-400/15 text-orange-300';
+  if (rank <= 10) return 'border-primary/40 bg-primary/10 text-primary';
+  return 'border-border bg-surface-elevated text-text-muted';
+}
+
+function renderInlineCodeText(raw: string) {
+  const parts = raw.split(/(`[^`]+`)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('`') && part.endsWith('`') && part.length > 2 ? (
+      <code
+        key={idx}
+        className="rounded bg-surface-elevated px-1 py-0.5 font-mono text-[11px] text-primary"
+      >
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      <span key={idx}>{part}</span>
+    ),
+  );
+}
+
+function baseInstallIdOf(item: MarketItem): string | null {
+  const idx = item.installId.indexOf('#');
+  return idx > 0 ? item.installId.slice(0, idx + 1) : null;
+}
+
 export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   const [query, setQuery] = useState('');
+  const [board, setBoard] = useState<MarketBoard>('hot');
+  const [category, setCategory] = useState<string>(ALL_CATEGORIES);
+  const [tag, setTag] = useState<string>('');
+  const [categoriesMeta, setCategoriesMeta] = useState<MarketCategoriesResponse | null>(null);
   const [results, setResults] = useState<MarketResults | null>(null);
   const [selectedSource, setSelectedSource] = useState<string>(ALL_SOURCES);
   const [searching, setSearching] = useState(false);
@@ -37,40 +96,121 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState('');
+  const [activeItem, setActiveItem] = useState<MarketItem | null>(null);
+  const [activeDetail, setActiveDetail] = useState<MarketSkillDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
   const request = useRef<AbortController | null>(null);
+  const detailReq = useRef<AbortController | null>(null);
+  const categoriesLoaded = useRef(false);
   const alive = useRef(true);
 
-  const runSearch = useCallback(async (nextQuery: string) => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setSearching(true);
-    setError('');
-    try {
-      const rows = await searchMarket(nextQuery, { signal: controller.signal });
-      if (!controller.signal.aborted) {
-        setResults(rows);
+  const runSearch = useCallback(
+    async (
+      nextQuery: string,
+      opts?: { nextBoard?: MarketBoard; nextCat?: string; nextTag?: string },
+    ) => {
+      const targetBoard = opts?.nextBoard ?? board;
+      const targetCat = opts?.nextCat ?? category;
+      const targetTag = opts?.nextTag ?? tag;
+
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      setSearching(true);
+      setError('');
+      try {
+        const rows = await searchMarket(nextQuery, {
+          signal: controller.signal,
+          category: targetCat,
+          sort: targetBoard,
+          tag: targetTag,
+          featured: targetBoard === 'featured' ? true : undefined,
+        });
+        if (!controller.signal.aborted) {
+          setResults(rows);
+          if (
+            !categoriesLoaded.current &&
+            rows.skills.some(s => s.installId.startsWith('skillhub:'))
+          ) {
+            categoriesLoaded.current = true;
+            void fetchMarketCategories(undefined, controller.signal).then(meta => {
+              if (meta && alive.current) setCategoriesMeta(meta);
+            });
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setResults(null);
+          setError(String(err));
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
       }
-    } catch (err) {
+    },
+    [board, category, tag],
+  );
+
+  useEffect(() => {
+    alive.current = true;
+    void runSearch('', { nextBoard: 'hot', nextCat: ALL_CATEGORIES, nextTag: '' });
+    return () => {
+      alive.current = false;
+      request.current?.abort();
+      detailReq.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openDetail = useCallback(async (item: MarketItem) => {
+    setActiveItem(item);
+    setActiveDetail(null);
+    detailReq.current?.abort();
+    if (!item.installId.startsWith('skillhub:')) {
+      setDetailLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    detailReq.current = controller;
+    setDetailLoading(true);
+    try {
+      const detail = await fetchMarketDetail(item.installId, controller.signal);
       if (!controller.signal.aborted) {
-        setResults(null);
-        setError(String(err));
+        setActiveDetail(detail);
       }
     } finally {
       if (!controller.signal.aborted) {
-        setSearching(false);
+        setDetailLoading(false);
       }
     }
   }, []);
 
+  const closeDetail = useCallback(() => {
+    detailReq.current?.abort();
+    setActiveItem(null);
+    setActiveDetail(null);
+    setDetailLoading(false);
+  }, []);
+
   useEffect(() => {
-    alive.current = true;
-    void runSearch('');
-    return () => {
-      alive.current = false;
-      request.current?.abort();
+    if (!activeItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDetail();
     };
-  }, [runSearch]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeItem, closeDetail]);
+
+  const copyText = useCallback((key: string, text: string) => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey(prev => (prev === key ? '' : prev));
+    }, 1800);
+  }, []);
 
   const availableSources = useMemo(() => {
     if (!results?.skills.length) return [];
@@ -118,10 +258,44 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
     }
   };
 
+  const totalCount = categoriesMeta?.stats?.total;
+  const featuredCount = categoriesMeta?.stats?.featured;
+
+  const isInstalled = (item: MarketItem) =>
+    inventory?.skills.some(s => s.level === level && s.installationId === item.installId) ?? false;
+
+  const openRelated = (rel: NonNullable<MarketSkillDetail['relatedSkills']>[number]) => {
+    if (!activeItem) return;
+    const prefix = baseInstallIdOf(activeItem);
+    if (!prefix) return;
+    const synthetic: MarketItem = {
+      installId: `${prefix}${rel.slug}`,
+      name: rel.displayName,
+      source: activeItem.source,
+      description: rel.oneLiner ?? '',
+      oneLiner: rel.oneLiner,
+      author: rel.author,
+      stars: rel.stars,
+      categoryRank: rel.categoryRank,
+      primaryCategoryName: rel.primaryCategoryName,
+      marketName: activeItem.marketName,
+      sourceId: activeItem.sourceId,
+    };
+    void openDetail(synthetic);
+  };
+
   return (
     <Card render={<section />} variant="outlined" className="space-y-3 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">技能市场</h2>
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold">技能市场</h2>
+          {totalCount ? (
+            <Badge className="text-[11px] tabular-nums">
+              {totalCount.toLocaleString()} 技能 · 10 大分类
+            </Badge>
+          ) : null}
+        </div>
         <Button
           type="button"
           size="sm"
@@ -134,6 +308,157 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           刷新
         </Button>
       </div>
+
+      {/* Ranking Board Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        <ToggleGroup
+          aria-label="排行榜维度"
+          value={[board]}
+          className="flex-wrap"
+          onValueChange={([next]) => {
+            const b = next as MarketBoard | undefined;
+            if (!b || b === board) return;
+            setBoard(b);
+            void runSearch(query, { nextBoard: b });
+          }}
+        >
+          {BOARD_OPTIONS.map(opt => {
+            const Icon = opt.icon;
+            return (
+              <ToggleGroupItem key={opt.id} value={opt.id} className="gap-1 text-xs">
+                <Icon className="h-3.5 w-3.5" />
+                <span>{opt.label}</span>
+                {opt.id === 'featured' && featuredCount ? (
+                  <span className="ml-0.5 text-[10px] opacity-70 tabular-nums">
+                    {featuredCount}
+                  </span>
+                ) : null}
+              </ToggleGroupItem>
+            );
+          })}
+        </ToggleGroup>
+
+        {availableSources.length > 1 && (
+          <ToggleGroup
+            aria-label="按市场来源筛选"
+            value={[activeSource]}
+            className="flex-wrap"
+            onValueChange={([next]) => {
+              if (next) setSelectedSource(next);
+            }}
+          >
+            <ToggleGroupItem value={ALL_SOURCES} className="text-xs">
+              全部
+            </ToggleGroupItem>
+            {availableSources.map(src => (
+              <ToggleGroupItem key={src.key} value={src.key} className="text-xs">
+                {src.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        )}
+      </div>
+
+      {/* 10 Primary Categories Strip */}
+      {categoriesMeta && categoriesMeta.categories.length > 0 && (
+        <div
+          aria-label="按分类筛选"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setCategory(ALL_CATEGORIES);
+              void runSearch(query, { nextCat: ALL_CATEGORIES });
+            }}
+            className={`flint-focus inline-flex h-7 items-center gap-1.5 rounded-full border-[length:var(--flint-hairline)] px-2.5 text-xs font-medium transition-colors ${
+              category === ALL_CATEGORIES
+                ? 'border-primary/60 bg-primary/15 text-primary'
+                : 'border-border bg-surface-elevated text-text-muted hover:border-control-hover hover:text-text'
+            }`}
+          >
+            <span>全部分类</span>
+            {totalCount ? (
+              <span className="text-[10px] opacity-70 tabular-nums">
+                {totalCount.toLocaleString()}
+              </span>
+            ) : null}
+          </button>
+          {categoriesMeta.categories.map(cat => {
+            const active = category === cat.code;
+            return (
+              <button
+                key={cat.code}
+                type="button"
+                title={cat.desc || cat.enName || cat.name}
+                onClick={() => {
+                  const nextCat = active ? ALL_CATEGORIES : cat.code;
+                  setCategory(nextCat);
+                  void runSearch(query, { nextCat });
+                }}
+                className={`flint-focus inline-flex h-7 items-center gap-1.5 rounded-full border-[length:var(--flint-hairline)] px-2.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-primary/60 bg-primary/15 text-primary'
+                    : 'border-border bg-surface-elevated text-text-muted hover:border-control-hover hover:text-text'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: cat.color || '#8ac5c0' }}
+                />
+                <span>{cat.name}</span>
+                <span className="text-[10px] opacity-70 tabular-nums">{cat.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Scene Tag Quick Filters */}
+      {categoriesMeta && categoriesMeta.hotTags.length > 0 && (
+        <div
+          aria-label="场景标签筛选"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span className="text-[11px] text-text-muted">场景：</span>
+          {categoriesMeta.hotTags.slice(0, 10).map(t => {
+            const active = tag === t.tag;
+            return (
+              <button
+                key={t.tag}
+                type="button"
+                onClick={() => {
+                  const nextTag = active ? '' : t.tag;
+                  setTag(nextTag);
+                  void runSearch(query, { nextTag });
+                }}
+                className={`flint-focus inline-flex h-6 items-center gap-1 rounded-md border-[length:var(--flint-hairline)] px-2 text-[11px] transition-colors ${
+                  active
+                    ? 'border-primary/60 bg-primary/15 text-primary'
+                    : 'border-border/70 bg-transparent text-text-muted hover:border-control-hover hover:text-text'
+                }`}
+              >
+                <span>{t.tag}</span>
+              </button>
+            );
+          })}
+          {tag && (
+            <button
+              type="button"
+              onClick={() => {
+                setTag('');
+                void runSearch(query, { nextTag: '' });
+              }}
+              className="text-[11px] text-primary hover:underline"
+            >
+              清除标签
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Search + Scope Row */}
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={e => {
@@ -141,13 +466,16 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           void runSearch(query);
         }}
       >
-        <Input
-          className="min-w-44 flex-1"
-          aria-label="市场关键词"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="搜索技能或浏览推荐"
-        />
+        <div className="relative min-w-44 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+          <Input
+            className="w-full pl-8"
+            aria-label="市场关键词"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="搜索技能名、用途、标签或作者（如：邮件、前端、react、ppt）"
+          />
+        </div>
         <NativeSelect
           className="text-xs"
           aria-label="安装位置"
@@ -156,33 +484,25 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           onChange={e => setLevel(e.target.value as InstallLevel)}
         >
           <option value="user">用户目录</option>
-          <option value="project" disabled={!scope.workspaceId && !scope.workspacePath}>当前项目</option>
+          <option value="project" disabled={!scope.workspaceId && !scope.workspacePath}>
+            当前项目
+          </option>
         </NativeSelect>
         <Button type="submit" size="sm" disabled={!!installing}>
           {searching ? '正在搜索…' : '搜索市场'}
         </Button>
       </form>
-      {availableSources.length > 1 && (
-        <ToggleGroup
-          aria-label="按市场来源筛选"
-          value={[activeSource]}
-          className="flex-wrap"
-          onValueChange={([next]) => {
-            if (next) setSelectedSource(next);
-          }}
-        >
-          <ToggleGroupItem value={ALL_SOURCES} className="text-xs">全部</ToggleGroupItem>
-          {availableSources.map(src => (
-            <ToggleGroupItem key={src.key} value={src.key} className="text-xs">
-              {src.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      )}
+
       {results?.sourceErrors.map((err, i) => (
-        <p key={i} className="text-xs text-warning">{err}</p>
+        <p key={i} className="text-xs text-warning">
+          {err}
+        </p>
       ))}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      )}
       {uncertain && (
         <Button
           size="sm"
@@ -204,53 +524,403 @@ export function SkillMarketPanel({ scope, inventory, onChanged }: Props) {
           <span>正在下载安装，等待daemon回执…</span>
         </div>
       )}
-      {notice && <p role="status" className="text-xs text-success">{notice}</p>}
-      {results && visibleSkills.length === 0 && (
-        <p className="text-xs text-text-muted">没有返回匹配的技能。</p>
+      {notice && (
+        <p role="status" className="text-xs text-success">
+          {notice}
+        </p>
       )}
-      {visibleSkills.map(item => {
-        const installed = inventory?.skills.some(s => s.level === level && s.installationId === item.installId);
-        const detailUrl = safeMarketUrl(item.url);
-        const sourceLabel = itemSourceLabel(item);
-        return (
-          <div
-            key={item.installId}
-            data-market-item={item.installId}
-            className="flex items-start justify-between gap-3 border-t-[length:var(--flint-hairline)] border-border pt-2.5"
-          >
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-2" title={item.installId}>
-                <strong className="truncate text-sm">{item.name}</strong>
-                <Badge title={item.installId}>{sourceLabel}</Badge>
-              </div>
-              {item.description ? (
-                <p className="line-clamp-2 text-xs text-text-muted">{item.description}</p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {detailUrl && (
-                <a
-                  href={detailUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`查看 ${item.name} 详情`}
-                  className="flint-focus inline-flex h-7 items-center gap-1 rounded-md border-[length:var(--flint-hairline)] border-control-edge bg-surface-elevated px-2 text-label font-medium text-text-muted transition-colors duration-[var(--flint-duration-fast)] hover:border-control-hover hover:text-text"
-                >
-                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                  <span>详情</span>
-                </a>
-              )}
-              <Button
-                size="sm"
-                disabled={!inventory || installed || !!installing || uncertain === item.installId || !qualifiedId(item.installId)}
-                onClick={() => void install(item)}
+      {results && visibleSkills.length === 0 && (
+        <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-text-muted">
+          没有返回匹配的技能。试试切换分类/榜单或清除关键词。
+        </div>
+      )}
+
+      {/* Ranked Skill Card Grid */}
+      {visibleSkills.length > 0 && (
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          {visibleSkills.map((item, idx) => {
+            const installed = isInstalled(item);
+            const detailUrl = safeMarketUrl(item.url);
+            const sourceLabel = itemSourceLabel(item);
+            const displayRank = item.boardRank ?? item.categoryRank ?? item.globalRank ?? (idx + 1);
+            const summaryText = item.oneLiner || item.description;
+            const stars = item.stars ?? item.installs ?? 0;
+            return (
+              <article
+                key={item.installId}
+                data-market-item={item.installId}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border-[length:var(--flint-hairline)] border-border bg-surface-elevated/60 p-3 transition-colors duration-[var(--flint-duration-fast)] hover:border-control-hover"
               >
-                {installed ? '已安装' : !inventory ? '未核实安装状态' : '安装'}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2" title={item.installId}>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`inline-flex h-5 shrink-0 items-center rounded border px-1.5 font-mono text-[10px] font-semibold tabular-nums ${rankBadgeClass(displayRank)}`}
+                      >
+                        #{displayRank}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void openDetail(item)}
+                        className="truncate text-left text-sm font-semibold hover:text-primary"
+                      >
+                        {item.name}
+                      </button>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {item.featured && (
+                        <Badge className="border-amber-400/40 bg-amber-400/10 text-[10px] text-amber-300">
+                          精选
+                        </Badge>
+                      )}
+                      {stars > 0 && (
+                        <span className="inline-flex items-center rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-text-muted tabular-nums">
+                          ★ {formatStars(stars)}
+                        </span>
+                      )}
+                      <Badge title={item.installId} className="text-[10px]">
+                        {sourceLabel}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {(item.author || item.primaryCategoryName) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+                      {item.author && <span className="font-mono">{item.author}</span>}
+                      {item.author && item.primaryCategoryName && <span>·</span>}
+                      {item.primaryCategoryName && (
+                        <span className="text-primary">{item.primaryCategoryName}</span>
+                      )}
+                    </div>
+                  )}
+
+                  {summaryText ? (
+                    <p className="line-clamp-2 text-xs leading-relaxed text-text-muted">
+                      {summaryText}
+                    </p>
+                  ) : null}
+
+                  {item.useCaseTags && item.useCaseTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {item.useCaseTags.slice(0, 2).map(tg => (
+                        <span
+                          key={tg}
+                          className="rounded border border-border/70 bg-surface px-1.5 py-0.5 text-[10px] text-text-muted"
+                        >
+                          {tg}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t-[length:var(--flint-hairline)] border-border/70 pt-2">
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() => void openDetail(item)}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      使用介绍
+                    </Button>
+                    {detailUrl && (
+                      <a
+                        href={detailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`查看 ${item.name} 详情`}
+                        className="flint-focus inline-flex h-7 items-center gap-1 rounded-md border-[length:var(--flint-hairline)] border-control-edge bg-surface-elevated px-2 text-label font-medium text-text-muted transition-colors duration-[var(--flint-duration-fast)] hover:border-control-hover hover:text-text"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                        <span>详情</span>
+                      </a>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={
+                      !inventory ||
+                      installed ||
+                      !!installing ||
+                      uncertain === item.installId ||
+                      !qualifiedId(item.installId)
+                    }
+                    onClick={() => void install(item)}
+                  >
+                    {installed ? '已安装' : !inventory ? '未核实安装状态' : '安装'}
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Rich In-Panel Detail & Usage Guide Modal */}
+      {activeItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${activeItem.name} 使用介绍`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={e => {
+            if (e.target === e.currentTarget) closeDetail();
+          }}
+        >
+          <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(activeDetail?.globalRank ?? activeItem.globalRank) ? (
+                    <span
+                      className={`inline-flex h-5 items-center rounded border px-1.5 font-mono text-[10px] font-semibold tabular-nums ${rankBadgeClass(
+                        activeDetail?.globalRank ?? activeItem.globalRank ?? 999,
+                      )}`}
+                    >
+                      全站 #{activeDetail?.globalRank ?? activeItem.globalRank}
+                    </span>
+                  ) : null}
+                  {(activeDetail?.categoryRank ?? activeItem.categoryRank) &&
+                  (activeDetail?.primaryCategoryName ?? activeItem.primaryCategoryName) ? (
+                    <Badge className="text-[10px]">
+                      {activeDetail?.primaryCategoryName ?? activeItem.primaryCategoryName} #
+                      {activeDetail?.categoryRank ?? activeItem.categoryRank}
+                    </Badge>
+                  ) : null}
+                  {(activeDetail?.featured ?? activeItem.featured) && (
+                    <Badge className="border-amber-400/40 bg-amber-400/10 text-[10px] text-amber-300">
+                      官方精选
+                    </Badge>
+                  )}
+                  {(activeDetail?.stars ?? activeItem.stars ?? 0) > 0 && (
+                    <Badge className="font-mono text-[10px] tabular-nums">
+                      ★ {formatStars(activeDetail?.stars ?? activeItem.stars)}
+                    </Badge>
+                  )}
+                </div>
+                <h3 className="text-lg font-bold break-words">
+                  {activeDetail?.displayName ?? activeItem.name}
+                </h3>
+                <p className="font-mono text-xs text-text-muted">
+                  {activeDetail?.author ?? activeItem.author ?? itemSourceLabel(activeItem)}
+                  {activeDetail?.repo || activeItem.repo
+                    ? ` · ${activeDetail?.repo ?? activeItem.repo}`
+                    : ''}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="关闭使用介绍"
+                onClick={closeDetail}
+              >
+                <X className="h-4 w-4" />
               </Button>
             </div>
+
+            <div className="mt-4 space-y-3 text-sm">
+              {(activeDetail?.oneLiner || activeItem.oneLiner) && (
+                <p className="font-medium text-primary">
+                  {activeDetail?.oneLiner || activeItem.oneLiner}
+                </p>
+              )}
+              <p className="text-xs leading-relaxed text-text-muted">
+                {activeDetail?.summaryZh || activeItem.summaryZh || activeItem.description}
+              </p>
+
+              {(activeDetail?.useCaseTags ?? activeItem.useCaseTags)?.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {(activeDetail?.useCaseTags ?? activeItem.useCaseTags ?? []).map(tg => (
+                    <span
+                      key={tg}
+                      className="rounded-full border border-border bg-surface-elevated px-2 py-0.5 text-[11px] text-text-muted"
+                    >
+                      {tg}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              {detailLoading && (
+                <div className="rounded-lg border border-border bg-surface-elevated/60 p-3 text-xs text-text-muted">
+                  正在加载完整使用指南与示例提问词…
+                </div>
+              )}
+
+              {activeDetail?.guide && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {activeDetail.guide.whenToUse?.length ? (
+                      <div className="rounded-xl border border-border bg-surface-elevated/60 p-3">
+                        <h4 className="mb-1.5 text-xs font-semibold">什么时候用它</h4>
+                        <ul className="list-disc space-y-1 pl-4 text-xs text-text-muted">
+                          {activeDetail.guide.whenToUse.map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {activeDetail.guide.highlights?.length ? (
+                      <div className="rounded-xl border border-border bg-surface-elevated/60 p-3">
+                        <h4 className="mb-1.5 text-xs font-semibold">核心亮点</h4>
+                        <ul className="list-disc space-y-1 pl-4 text-xs text-text-muted">
+                          {activeDetail.guide.highlights.map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </div>
+                  {activeDetail.guide.quickStart?.length ? (
+                    <div className="rounded-xl border border-border bg-surface-elevated/60 p-3">
+                      <h4 className="mb-1.5 text-xs font-semibold">3 步快速上手</h4>
+                      <ol className="list-decimal space-y-1 pl-4 text-xs text-text-muted">
+                        {activeDetail.guide.quickStart.map((s, i) => (
+                          <li key={i}>{renderInlineCodeText(s)}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  ) : null}
+                  {activeDetail.guide.samplePrompt && (
+                    <div className="rounded-xl border border-amber-400/35 bg-amber-400/10 p-3">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+                          示例提问词（复制即用）
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 gap-1 px-2 text-[11px]"
+                          onClick={() =>
+                            copyText('prompt', activeDetail.guide?.samplePrompt ?? '')
+                          }
+                        >
+                          {copiedKey === 'prompt' ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedKey === 'prompt' ? '已复制' : '复制提问词'}
+                        </Button>
+                      </div>
+                      <p className="text-xs leading-relaxed">{activeDetail.guide.samplePrompt}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(activeDetail?.installCmd || activeItem.installCmd) && (
+                <div className="rounded-xl border border-border bg-surface-elevated p-3">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-text-muted">
+                      CLI 一键安装命令
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 gap-1 px-2 text-[11px]"
+                      onClick={() =>
+                        copyText('cmd', activeDetail?.installCmd || activeItem.installCmd || '')
+                      }
+                    >
+                      {copiedKey === 'cmd' ? (
+                        <Check className="h-3 w-3 text-success" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      {copiedKey === 'cmd' ? '已复制' : '复制命令'}
+                    </Button>
+                  </div>
+                  <code className="block overflow-x-auto font-mono text-xs text-primary">
+                    {activeDetail?.installCmd || activeItem.installCmd}
+                  </code>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {safeMarketUrl(activeDetail?.detailUrl || activeItem.url) && (
+                    <a
+                      href={safeMarketUrl(activeDetail?.detailUrl || activeItem.url) ?? undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flint-focus inline-flex h-8 items-center gap-1 rounded-md border border-control-edge bg-surface-elevated px-3 text-xs font-medium text-text-muted hover:text-text"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      网页完整详情
+                    </a>
+                  )}
+                  {safeMarketUrl(activeDetail?.githubUrl) && (
+                    <a
+                      href={safeMarketUrl(activeDetail?.githubUrl) ?? undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flint-focus inline-flex h-8 items-center gap-1 rounded-md border border-control-edge bg-surface-elevated px-3 text-xs font-medium text-text-muted hover:text-text"
+                    >
+                      GitHub 源码 ↗
+                    </a>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  disabled={
+                    !inventory ||
+                    isInstalled(activeItem) ||
+                    !!installing ||
+                    uncertain === activeItem.installId ||
+                    !qualifiedId(activeItem.installId)
+                  }
+                  onClick={() => void install(activeItem)}
+                >
+                  {isInstalled(activeItem)
+                    ? '已安装'
+                    : !inventory
+                      ? '未核实安装状态'
+                      : `安装到${level === 'project' ? '当前项目' : '用户目录'}`}
+                </Button>
+              </div>
+
+              {activeDetail?.relatedSkills && activeDetail.relatedSkills.length > 0 && (
+                <div className="border-t border-border pt-3">
+                  <h4 className="mb-2 text-xs font-semibold text-text-muted">同类 Top 推荐</h4>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {activeDetail.relatedSkills.map(rel => (
+                      <button
+                        key={rel.slug}
+                        type="button"
+                        onClick={() => openRelated(rel)}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-elevated/60 px-2.5 py-2 text-left text-xs transition-colors hover:border-control-hover"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {rel.categoryRank ? (
+                            <span
+                              className={`inline-flex h-4 shrink-0 items-center rounded border px-1 font-mono text-[10px] ${rankBadgeClass(rel.categoryRank)}`}
+                            >
+                              #{rel.categoryRank}
+                            </span>
+                          ) : null}
+                          <span className="truncate font-medium">{rel.displayName}</span>
+                        </div>
+                        {rel.stars ? (
+                          <span className="shrink-0 font-mono text-[10px] text-text-muted tabular-nums">
+                            ★ {formatStars(rel.stars)}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        );
-      })}
+        </div>
+      )}
     </Card>
   );
 }

@@ -170,9 +170,19 @@ describe('marketplace receipts and per-server MCP discovery', () => {
       sourceId: 'skills-sh',
       url: 'javascript:alert(1)',
     };
-    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke')
-      .mockResolvedValueOnce({ skills: [kejikeItem, skillsShItem], sourceErrors: [] })
-      .mockResolvedValueOnce({ skills: [kejikeItem], sourceErrors: [] });
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (method) => {
+      if (method === 'get_skill_market_categories') {
+        return {
+          stats: { total: 11718, featured: 306, primaryCategories: 10 },
+          categories: [{ code: 'frontend-design', name: '前端与 UI 设计', color: '#7ef2ff', count: 1106 }],
+          hotTags: [{ tag: '前端美化', count: 2215 }],
+        };
+      }
+      if (invoke.mock.calls.filter(c => c[0] === 'list_skill_market').length <= 1) {
+        return { skills: [kejikeItem, skillsShItem], sourceErrors: [] };
+      }
+      return { skills: [kejikeItem], sourceErrors: [] };
+    });
     await render(<SkillMarketPanel scope={{ workspaceId: 'ws' }} inventory={{ safeRemoval: true, skills: [] }} onChanged={async () => {}} />);
     expect(el.textContent).toContain('Kejike 生图');
     expect(el.textContent).toContain('Clock');
@@ -194,9 +204,94 @@ describe('marketplace receipts and per-server MCP discovery', () => {
     expect(el.textContent).toContain('Clock');
     // Refresh re-fetches the marketplace
     await click('刷新');
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls.filter(c => c[0] === 'list_skill_market')).toHaveLength(2);
     expect(el.textContent).toContain('Kejike 生图');
     expect(el.textContent).not.toContain('Clock');
+  });
+  it('supports ranking boards, primary category & scene tag filters, and opens the rich usage guide modal', async () => {
+    const richSkill = {
+      installId: 'skillhub:https://skill.kejike.top#affaan-m--mailtrap-email-integration',
+      name: 'mailtrap-email-integration',
+      description: 'Mailtrap 事务邮件集成助手',
+      oneLiner: 'Mailtrap 事务邮件集成助手，覆盖沙箱测试与域名核验。',
+      author: 'affaan-m',
+      stars: 253169,
+      featured: true,
+      globalRank: 303,
+      categoryRank: 30,
+      primaryCategory: 'backend-arch',
+      primaryCategoryName: '后端与架构',
+      useCaseTags: ['后端API', 'API集成'],
+      source: 'https://skill.kejike.top',
+      marketName: 'Kejike Skill 库',
+      sourceId: 'kejike-skill',
+      url: 'https://skill.kejike.top/skill/affaan-m--mailtrap-email-integration.html',
+    };
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (method) => {
+      if (method === 'get_skill_market_categories') {
+        return {
+          stats: { total: 11718, featured: 306, primaryCategories: 10 },
+          categories: [{ code: 'backend-arch', name: '后端与架构', color: '#5b8cff', count: 1651 }],
+          hotTags: [{ tag: '后端API', count: 2175 }],
+        };
+      }
+      if (method === 'get_skill_market_detail') {
+        return {
+          slug: 'affaan-m--mailtrap-email-integration',
+          displayName: 'mailtrap-email-integration',
+          author: 'affaan-m',
+          repo: 'affaan-m/ecc',
+          stars: 253169,
+          featured: true,
+          globalRank: 303,
+          categoryRank: 30,
+          primaryCategoryName: '后端与架构',
+          oneLiner: 'Mailtrap 事务邮件集成助手，覆盖沙箱测试与域名核验。',
+          summaryZh: '由 affaan-m 维护的 Mailtrap 专项技能。',
+          installCmd: 'npx skills add affaan-m/ecc --skill mailtrap-email-integration',
+          guide: {
+            whenToUse: ['需要集成事务邮件发送与沙箱测试时'],
+            highlights: ['覆盖域名核验与 API 鉴权'],
+            quickStart: ['执行 `npx skills add affaan-m/ecc --skill mailtrap-email-integration` 安装'],
+            samplePrompt: '请使用 mailtrap 技能帮我接入事务邮件发送。',
+          },
+          relatedSkills: [{ slug: 'openclaw--acp-router', displayName: 'acp-router', stars: 389000, categoryRank: 2 }],
+        };
+      }
+      return { skills: [richSkill], sourceErrors: [] };
+    });
+
+    await render(<SkillMarketPanel scope={{ workspaceId: 'ws' }} inventory={{ safeRemoval: true, skills: [] }} onChanged={async () => {}} />);
+    expect(el.textContent).toContain('11,718 技能 · 10 大分类');
+    expect(el.textContent).toContain('后端与架构');
+    expect(el.textContent).toContain('#30');
+
+    const clickContaining = (label: string) => act(async () => {
+      const btn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes(label));
+      if (!btn) throw new Error('Missing button containing: ' + label);
+      btn.click();
+    });
+
+    // Switch ranking board to featured
+    await clickContaining('官方精选');
+    expect(invoke.mock.calls.some(c => c[0] === 'list_skill_market' && (c[1] as { request?: { featured?: boolean } })?.request?.featured === true)).toBe(true);
+
+    // Filter by category
+    await clickContaining('后端与架构');
+    expect(invoke.mock.calls.some(c => c[0] === 'list_skill_market' && (c[1] as { request?: { category?: string } })?.request?.category === 'backend-arch')).toBe(true);
+
+    // Filter by scene tag
+    await clickContaining('后端API');
+    expect(invoke.mock.calls.some(c => c[0] === 'list_skill_market' && (c[1] as { request?: { tag?: string } })?.request?.tag === '后端API')).toBe(true);
+
+    // Open rich detail guide modal
+    await clickContaining('使用介绍');
+    expect(el.textContent).toContain('什么时候用它');
+    expect(el.textContent).toContain('需要集成事务邮件发送与沙箱测试时');
+    expect(el.textContent).toContain('示例提问词（复制即用）');
+    expect(el.textContent).toContain('请使用 mailtrap 技能帮我接入事务邮件发送。');
+    expect(el.textContent).toContain('同类 Top 推荐');
+    expect(el.textContent).toContain('acp-router');
   });
   it('forwards optional sourceId to list_skill_market and search_skill_market when provided', async () => {
     const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({ skills: [], sourceErrors: [] });

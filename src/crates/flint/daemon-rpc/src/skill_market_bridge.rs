@@ -74,6 +74,51 @@ pub struct SkillMarketItem {
     pub market_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_liner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub featured_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_category_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_case_tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_rank: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillMarketFilter {
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub featured: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +183,38 @@ struct SkillHubSearchItem {
     display_name: String,
     #[serde(default, alias = "description")]
     summary: Option<String>,
+    #[serde(default)]
+    one_liner: Option<String>,
+    #[serde(default)]
+    summary_zh: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    stars: Option<u64>,
+    #[serde(default)]
+    featured: Option<bool>,
+    #[serde(default)]
+    global_rank: Option<u32>,
+    #[serde(default)]
+    category_rank: Option<u32>,
+    #[serde(default)]
+    featured_rank: Option<u32>,
+    #[serde(default)]
+    rank_tier: Option<String>,
+    #[serde(default)]
+    primary_category: Option<String>,
+    #[serde(default)]
+    primary_category_name: Option<String>,
+    #[serde(default)]
+    sub_category_name: Option<String>,
+    #[serde(default)]
+    use_case_tags: Option<Vec<String>>,
+    #[serde(default)]
+    install_cmd: Option<String>,
+    #[serde(default)]
+    board_rank: Option<u32>,
 }
 
 // ─── Config Loading ──────────────────────────────────────────────────────────
@@ -295,17 +372,76 @@ impl SkillHubClient {
         }
     }
 
-    async fn search(&self, query: &str, limit: u32) -> Result<Vec<SkillHubSearchItem>, String> {
-        let response = self
-            .get(
-                "api/v1/search",
-                &[
-                    ("q", query.into()),
-                    ("limit", limit.to_string()),
-                    ("page", "0".into()),
-                ],
-            )
-            .await?;
+    async fn search_with_filter(
+        &self,
+        query: &str,
+        limit: u32,
+        filter: &SkillMarketFilter,
+    ) -> Result<Vec<SkillHubSearchItem>, String> {
+        let trimmed = query.trim();
+        let cat = filter
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+        let tag = filter
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sort = filter
+            .sort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let featured_only = filter.featured.unwrap_or(false);
+
+        let use_rankings = trimmed.is_empty()
+            && (cat.is_some() || tag.is_some() || sort.is_some() || featured_only);
+
+        let response = if use_rankings {
+            let board = if featured_only {
+                "featured"
+            } else {
+                match sort {
+                    Some("stars") => "stars",
+                    Some("featured") => "featured",
+                    _ => "hot",
+                }
+            };
+            let mut params: Vec<(&str, String)> = vec![
+                ("board", board.into()),
+                ("limit", limit.min(60).to_string()),
+                ("page", "0".into()),
+            ];
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            self.get("api/v1/rankings", &params).await?
+        } else {
+            let mut params: Vec<(&str, String)> = vec![
+                ("q", trimmed.into()),
+                ("limit", limit.to_string()),
+                ("page", "0".into()),
+                ("rich", "1".into()),
+            ];
+            if let Some(c) = cat {
+                params.push(("category", c.into()));
+            }
+            if let Some(t) = tag {
+                params.push(("tag", t.into()));
+            }
+            if let Some(s) = sort {
+                params.push(("sort", s.into()));
+            }
+            if featured_only {
+                params.push(("featured", "1".into()));
+            }
+            self.get("api/v1/search", &params).await?
+        };
         let payload: SkillHubSearchResponse = response
             .json()
             .await
@@ -314,6 +450,33 @@ impl SkillHubClient {
             validate_slug(&item.slug)?;
         }
         Ok(payload.results)
+    }
+
+    pub async fn fetch_categories(&self) -> Result<Value, String> {
+        let response = self.get("api/v1/categories", &[]).await?;
+        response
+            .json::<Value>()
+            .await
+            .map_err(|_| "Invalid SkillHub categories response".into())
+    }
+
+    pub async fn fetch_detail(&self, slug: &str) -> Result<Value, String> {
+        validate_slug(slug)?;
+        let (namespace, name) = slug.split_once("--").unwrap_or(("global", slug));
+        let mut url = self
+            .base
+            .join("api/v1/skills/")
+            .map_err(|_| "Invalid SkillHub URL")?;
+        url.path_segments_mut()
+            .map_err(|_| "Invalid SkillHub URL")?
+            .pop_if_empty()
+            .push(namespace)
+            .push(name);
+        let response = self.get(url.as_str(), &[]).await?;
+        response
+            .json::<Value>()
+            .await
+            .map_err(|_| "Invalid SkillHub detail response".into())
     }
 
     pub async fn download(&self, slug: &str) -> Result<Vec<u8>, String> {
@@ -745,6 +908,23 @@ pub async fn fetch_configured_skill_markets_for_source(
     limit: u32,
     source_id: Option<&str>,
 ) -> SkillMarketResults {
+    fetch_configured_skill_markets_filtered(
+        market,
+        query,
+        limit,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn fetch_configured_skill_markets_filtered(
+    market: &SkillMarketConfig,
+    query: Option<&str>,
+    limit: u32,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> SkillMarketResults {
     let target_source_id = source_id.map(str::trim).filter(|id| !id.is_empty());
     let mut tasks = JoinSet::new();
     for (index, source) in market
@@ -755,8 +935,9 @@ pub async fn fetch_configured_skill_markets_for_source(
         .enumerate()
     {
         let query = query.map(str::to_owned);
+        let filter = filter.clone();
         tasks.spawn(async move {
-            let result = fetch_market_source(&source, query.as_deref(), limit).await;
+            let result = fetch_market_source(&source, query.as_deref(), limit, &filter).await;
             (index, source.name, result)
         });
     }
@@ -805,6 +986,7 @@ async fn fetch_market_source(
     source: &SkillMarketSource,
     query: Option<&str>,
     limit: u32,
+    filter: &SkillMarketFilter,
 ) -> Result<Vec<SkillMarketItem>, String> {
     let base = source_base_url(source)?;
     let mut items = match source.provider.as_str() {
@@ -820,20 +1002,42 @@ async fn fetch_market_source(
         "skillhub" => {
             let client = SkillHubClient::new(&base, &source.api_token)?;
             client
-                .search(query.unwrap_or(""), limit)
+                .search_with_filter(query.unwrap_or(""), limit, filter)
                 .await?
                 .into_iter()
                 .map(|item| {
+                    let stars = item.stars.unwrap_or(0);
+                    let desc = item
+                        .one_liner
+                        .clone()
+                        .or_else(|| item.summary.clone())
+                        .unwrap_or_default();
                     Ok(SkillMarketItem {
                         url: client.detail_url(&item.slug)?,
                         install_id: client.installation_id(&item.slug)?,
                         id: item.slug,
                         name: item.display_name,
-                        description: item.summary.unwrap_or_default(),
+                        description: desc,
                         source: base.clone(),
-                        installs: 0,
+                        installs: stars,
                         market_name: None,
                         source_id: None,
+                        one_liner: item.one_liner,
+                        summary_zh: item.summary_zh,
+                        author: item.author,
+                        repo: item.repo,
+                        stars: item.stars,
+                        featured: item.featured,
+                        global_rank: item.global_rank,
+                        category_rank: item.category_rank,
+                        featured_rank: item.featured_rank,
+                        rank_tier: item.rank_tier,
+                        primary_category: item.primary_category,
+                        primary_category_name: item.primary_category_name,
+                        sub_category_name: item.sub_category_name,
+                        use_case_tags: item.use_case_tags,
+                        install_cmd: item.install_cmd,
+                        board_rank: item.board_rank,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -919,6 +1123,22 @@ async fn fetch_skills_sh_market(
             install_id,
             market_name: None,
             source_id: None,
+            one_liner: None,
+            summary_zh: None,
+            author: None,
+            repo: None,
+            stars: None,
+            featured: None,
+            global_rank: None,
+            category_rank: None,
+            featured_rank: None,
+            rank_tier: None,
+            primary_category: None,
+            primary_category_name: None,
+            sub_category_name: None,
+            use_case_tags: None,
+            install_cmd: None,
+            board_rank: None,
         });
     }
 
@@ -1163,13 +1383,33 @@ pub async fn list_skill_market(
     include_diagnostics: bool,
     source_id: Option<&str>,
 ) -> Result<Value, String> {
+    list_skill_market_filtered(
+        config_store,
+        query,
+        limit,
+        include_diagnostics,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn list_skill_market_filtered(
+    config_store: &ConfigStore,
+    query: Option<&str>,
+    limit: Option<u32>,
+    include_diagnostics: bool,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> Result<Value, String> {
     let market = load_skill_market_config(config_store).await;
     let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
-    fetch_configured_skill_markets_for_source(
+    fetch_configured_skill_markets_filtered(
         &market,
         trimmed,
         normalize_market_limit(limit),
         source_id,
+        filter,
     )
     .await
     .into_response_value(include_diagnostics)
@@ -1182,6 +1422,25 @@ pub async fn search_skill_market(
     include_diagnostics: bool,
     source_id: Option<&str>,
 ) -> Result<Value, String> {
+    search_skill_market_filtered(
+        config_store,
+        query,
+        limit,
+        include_diagnostics,
+        source_id,
+        &SkillMarketFilter::default(),
+    )
+    .await
+}
+
+pub async fn search_skill_market_filtered(
+    config_store: &ConfigStore,
+    query: &str,
+    limit: Option<u32>,
+    include_diagnostics: bool,
+    source_id: Option<&str>,
+    filter: &SkillMarketFilter,
+) -> Result<Value, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return SkillMarketResults {
@@ -1191,14 +1450,46 @@ pub async fn search_skill_market(
         .into_response_value(include_diagnostics);
     }
     let market = load_skill_market_config(config_store).await;
-    fetch_configured_skill_markets_for_source(
+    fetch_configured_skill_markets_filtered(
         &market,
         Some(trimmed),
         normalize_market_limit(limit),
         source_id,
+        filter,
     )
     .await
     .into_response_value(include_diagnostics)
+}
+
+pub async fn get_skill_market_categories(
+    config_store: &ConfigStore,
+    source_id: Option<&str>,
+) -> Result<Value, String> {
+    let market = load_skill_market_config(config_store).await;
+    let target = source_id.map(str::trim).filter(|s| !s.is_empty());
+    let source = market
+        .sources
+        .iter()
+        .find(|s| s.enabled && s.provider == "skillhub" && target.is_none_or(|t| s.id == t))
+        .ok_or_else(|| "No enabled SkillHub source supports categories".to_string())?;
+    let base = source_base_url(source)?;
+    let client = SkillHubClient::new(&base, &source.api_token)?;
+    client.fetch_categories().await
+}
+
+pub async fn get_skill_market_detail(
+    config_store: &ConfigStore,
+    install_id: &str,
+) -> Result<Value, String> {
+    let market = load_skill_market_config(config_store).await;
+    let source = resolve_market_installation(&market, install_id)?;
+    if source.provider != "skillhub" {
+        return Err("Detailed guide is only available for SkillHub marketplace entries".into());
+    }
+    let base = source_base_url(&source)?;
+    let client = SkillHubClient::new(&base, &source.api_token)?;
+    let slug = client.slug_from_installation_id(install_id)?;
+    client.fetch_detail(slug).await
 }
 
 fn summarize_command_output(stdout: &str, stderr: &str) -> String {
