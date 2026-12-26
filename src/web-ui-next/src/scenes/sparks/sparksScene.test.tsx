@@ -169,12 +169,18 @@ describe('SparksScene runtime, PiP controls, and Tabs management', () => {
     expect(jsonCard.isConnected ? jsonCard.closest('li')?.hasAttribute('inert') : true).toBe(true);
     expect(container.querySelector('[data-spark-card="sp-timer"]')).toBe(timerCard);
 
-    // 3. Switch to Skills tab & toggle Switch
+    // 3. Switch to Skills tab -> open Installed Management sub-tab & toggle Switch
     const skillsTab = Array.from(container.querySelectorAll('[role="tab"]')).find(el =>
       el.textContent?.includes('技能管理'),
     ) as HTMLElement | undefined;
     await act(async () => {
       skillsTab?.click();
+    });
+    const installedSubTab = Array.from(container.querySelectorAll('[role="tab"]')).find(el =>
+      el.textContent?.includes('已安装管理'),
+    ) as HTMLElement | undefined;
+    await act(async () => {
+      installedSubTab?.click();
     });
     const skillRow = container.querySelector('[data-skill-row="user:code-audit"]')!;
     expect(skillRow).toBeTruthy();

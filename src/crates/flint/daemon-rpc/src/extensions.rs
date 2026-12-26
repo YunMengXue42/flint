@@ -7057,6 +7057,10 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     sort: param_str(req, "sort", "sort").map(str::to_string),
                     tag: param_str(req, "tag", "tag").map(str::to_string),
                     featured: param_bool(req, "featured", "featured"),
+                    page: req
+                        .get("page")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
                 };
                 crate::skill_market_bridge::list_skill_market_filtered(
                     &store.config_store,
@@ -7091,6 +7095,10 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                     sort: param_str(req, "sort", "sort").map(str::to_string),
                     tag: param_str(req, "tag", "tag").map(str::to_string),
                     featured: param_bool(req, "featured", "featured"),
+                    page: req
+                        .get("page")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok()),
                 };
                 crate::skill_market_bridge::search_skill_market_filtered(
                     &store.config_store,
@@ -7112,6 +7120,21 @@ fn register_skill_commands(router: &mut DaemonRouter, store: Arc<ExtensionsStore
                 let req = unwrap_request(&params);
                 let source_id = param_str(req, "sourceId", "source_id").map(str::to_string);
                 crate::skill_market_bridge::get_skill_market_categories(
+                    &store.config_store,
+                    source_id.as_deref(),
+                )
+                .await
+            }
+        });
+    }
+    {
+        let store = Arc::clone(&store);
+        router.register("get_skill_market_collections", move |params, _events| {
+            let store = Arc::clone(&store);
+            async move {
+                let req = unwrap_request(&params);
+                let source_id = param_str(req, "sourceId", "source_id").map(str::to_string);
+                crate::skill_market_bridge::get_skill_market_collections(
                     &store.config_store,
                     source_id.as_deref(),
                 )

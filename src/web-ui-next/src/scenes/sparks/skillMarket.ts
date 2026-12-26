@@ -2,7 +2,7 @@ import { daemonSdk } from '@/daemon-sdk';
 import type { WorkspaceScopeInput } from '@/domains/stores/orchestrationStore';
 
 export type InstallLevel = 'user' | 'project';
-export type MarketBoard = 'hot' | 'featured' | 'stars';
+export type MarketBoard = 'hot' | 'featured' | 'stars' | 'relevance';
 
 export interface SkillReceipt {
   key: string; level: InstallLevel; name: string; sourceSlot: string; sourceLabel?: string;
@@ -109,7 +109,44 @@ export interface MarketSkillDetail {
   }>;
 }
 
-export interface MarketResults { skills: MarketItem[]; sourceErrors: string[] }
+export interface MarketCollection {
+  id: string;
+  name: string;
+  badge?: string;
+  color?: string;
+  desc?: string;
+  count: number;
+  skills: Array<{
+    slug: string;
+    displayName: string;
+    oneLiner?: string;
+    summaryZh?: string;
+    author?: string;
+    repo?: string;
+    stars?: number;
+    featured?: boolean;
+    globalRank?: number;
+    categoryRank?: number;
+    primaryCategory?: string;
+    primaryCategoryName?: string;
+    useCaseTags?: string[];
+    detailUrl?: string;
+    installCmd?: string;
+  }>;
+}
+
+export interface MarketCollectionsResponse {
+  version?: string;
+  collections: MarketCollection[];
+}
+
+export interface MarketResults {
+  skills: MarketItem[];
+  sourceErrors: string[];
+  total?: number;
+  page?: number;
+  hasMore?: boolean;
+}
 export interface SearchMarketOptions {
   signal?: AbortSignal;
   sourceId?: string;
@@ -117,6 +154,7 @@ export interface SearchMarketOptions {
   sort?: MarketBoard;
   tag?: string;
   featured?: boolean;
+  page?: number;
 }
 
 function scopeArgs(scope: WorkspaceScopeInput) {
@@ -144,6 +182,7 @@ export async function searchMarket(
   const tag = opts.tag?.trim();
   const sort = opts.sort;
   const featured = opts.featured;
+  const page = opts.page;
   const trimmed = query.trim();
 
   const request: Record<string, unknown> = {
@@ -155,6 +194,7 @@ export async function searchMarket(
     ...(tag ? { tag } : {}),
     ...(sort && sort !== 'hot' ? { sort } : {}),
     ...(featured ? { featured: true } : {}),
+    ...(typeof page === 'number' && page > 0 ? { page } : {}),
   };
 
   const results = await daemonSdk.rpc.invoke<MarketResults>(
@@ -183,6 +223,43 @@ export async function fetchMarketCategories(sourceId?: string, signal?: AbortSig
     };
   } catch {
     return null;
+  }
+}
+
+export async function fetchMarketCollections(sourceId?: string, signal?: AbortSignal): Promise<MarketCollectionsResponse | null> {
+  try {
+    const res = await daemonSdk.rpc.invoke<MarketCollectionsResponse>(
+      'get_skill_market_collections',
+      { request: sourceId ? { sourceId } : {} },
+      { idempotent: true, timeoutTier: 'heavy', signal },
+    );
+    if (!res || !Array.isArray(res.collections)) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+const FAVORITES_STORAGE_KEY = 'flint.skillMarket.favorites.v1';
+
+export function readFavoriteSkillItems(): MarketItem[] {
+  try {
+    const raw = window.localStorage?.getItem(FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is MarketItem => !!x && typeof x.installId === 'string' && typeof x.name === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeFavoriteSkillItems(items: MarketItem[]): void {
+  try {
+    window.localStorage?.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(items.slice(0, 120)));
+  } catch {
+    // Ignore storage quota or private-mode errors
   }
 }
 

@@ -284,14 +284,89 @@ describe('marketplace receipts and per-server MCP discovery', () => {
     await clickContaining('后端API');
     expect(invoke.mock.calls.some(c => c[0] === 'list_skill_market' && (c[1] as { request?: { tag?: string } })?.request?.tag === '后端API')).toBe(true);
 
-    // Open rich detail guide modal
+    // Open rich detail guide modal (Base UI Dialog portals into document.body)
     await clickContaining('使用介绍');
-    expect(el.textContent).toContain('什么时候用它');
-    expect(el.textContent).toContain('需要集成事务邮件发送与沙箱测试时');
-    expect(el.textContent).toContain('示例提问词（复制即用）');
-    expect(el.textContent).toContain('请使用 mailtrap 技能帮我接入事务邮件发送。');
-    expect(el.textContent).toContain('同类 Top 推荐');
-    expect(el.textContent).toContain('acp-router');
+    expect(document.body.textContent).toContain('什么时候用它');
+    expect(document.body.textContent).toContain('需要集成事务邮件发送与沙箱测试时');
+    expect(document.body.textContent).toContain('示例提问词（复制即用）');
+    expect(document.body.textContent).toContain('请使用 mailtrap 技能帮我接入事务邮件发送。');
+    expect(document.body.textContent).toContain('同类 Top 推荐');
+    expect(document.body.textContent).toContain('acp-router');
+  });
+  it('supports pagination load-more, starter packs dialog, and favorites persistence', async () => {
+    const first = {
+      installId: 'skillhub:https://skill.kejike.top#vercel-labs--find-skills',
+      name: 'find-skills',
+      description: '发现并安装 Agent 技能',
+      source: 'https://skill.kejike.top',
+      marketName: 'Kejike Skill 库',
+      sourceId: 'kejike-skill',
+      stars: 3300000,
+      globalRank: 1,
+    };
+    const second = {
+      installId: 'skillhub:https://skill.kejike.top#anthropics--frontend-design',
+      name: 'frontend-design',
+      description: '前端精工设计技能',
+      source: 'https://skill.kejike.top',
+      marketName: 'Kejike Skill 库',
+      sourceId: 'kejike-skill',
+      stars: 866800,
+      globalRank: 4,
+    };
+    const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockImplementation(async (method, params) => {
+      if (method === 'get_skill_market_categories') {
+        return {
+          stats: { total: 11718, featured: 306, primaryCategories: 10 },
+          categories: [{ code: 'automation-tools', name: '效率与自动化', color: '#8ac5c0', count: 1356 }],
+          hotTags: [{ tag: 'AI智能体', count: 1848 }],
+        };
+      }
+      if (method === 'get_skill_market_collections') {
+        return {
+          collections: [{
+            id: 'starter-essentials',
+            name: '新机必装 5 件套',
+            badge: '入门推荐',
+            color: '#7ef2ff',
+            desc: '覆盖找技能与代码审查',
+            count: 2,
+            skills: [
+              { slug: 'vercel-labs--find-skills', displayName: 'find-skills', oneLiner: '智能找技能', stars: 3300000 },
+              { slug: 'anthropics--frontend-design', displayName: 'frontend-design', oneLiner: '前端设计', stars: 866800 },
+            ],
+          }],
+        };
+      }
+      const req = (params as { request?: { page?: number } })?.request;
+      if (req?.page === 1) {
+        return { skills: [second], sourceErrors: [], total: 2, page: 1, hasMore: false };
+      }
+      return { skills: [first], sourceErrors: [], total: 2, page: 0, hasMore: true };
+    });
+
+    await render(<SkillMarketPanel scope={{ workspaceId: 'ws' }} inventory={{ safeRemoval: true, skills: [] }} onChanged={async () => {}} />);
+    expect(el.textContent).toContain('新机必装 5 件套');
+    expect(el.textContent).toContain('加载更多');
+
+    const loadMoreBtn = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('加载更多'));
+    expect(loadMoreBtn).toBeDefined();
+    await act(async () => { loadMoreBtn!.click(); });
+    expect(invoke.mock.calls.some(c => c[0] === 'list_skill_market' && (c[1] as { request?: { page?: number } })?.request?.page === 1)).toBe(true);
+    expect(el.textContent).toContain('find-skills');
+    expect(el.textContent).toContain('frontend-design');
+
+    // Toggle favorite on first card and open starter pack dialog
+    const favBtn = el.querySelector<HTMLButtonElement>('button[aria-label="收藏 find-skills"]');
+    expect(favBtn).not.toBeNull();
+    await act(async () => { favBtn!.click(); });
+    expect(el.textContent).toContain('收藏');
+
+    const colBtn = [...el.querySelectorAll('button')].find(b => b.textContent?.includes('新机必装 5 件套'));
+    expect(colBtn).toBeDefined();
+    await act(async () => { colBtn!.click(); });
+    expect(document.body.textContent).toContain('一键安装未装技能 (2)');
+    window.localStorage?.removeItem('flint.skillMarket.favorites.v1');
   });
   it('forwards optional sourceId to list_skill_market and search_skill_market when provided', async () => {
     const invoke = vi.spyOn(daemonSdk.rpc, 'invoke').mockResolvedValue({ skills: [], sourceErrors: [] });
