@@ -6,7 +6,7 @@ const { homedir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const { hasAttach, IDLE_MS, USER_SESSION: SESSION } = require('./browser-command');
+const { hasAttach, IDLE_MS, resolveIdleMs, USER_SESSION: SESSION } = require('./browser-command');
 const ROUTED = new Set(['click', 'type', 'edit', 'follow']);
 const DESKTOP_ONLY = ['human', 'seed', 'visible', 'interval-ms', 'multiline', 'at', 'after', 'nth', 'stdin'];
 const { parseWispUrl, resolveWispUrl, forUrl: wispForUrl, idleTimeoutMs } = require('./wisp-bidi');
@@ -32,12 +32,30 @@ function savedRoute() {
   try { return JSON.parse(readFileSync(routeFile(), 'utf8')); } catch { return undefined; }
 }
 
+function isUserTakeoverCall(args) {
+  if (!Array.isArray(args)) return false;
+  const at = args.indexOf('--session');
+  if (at >= 0 && args[at + 1] === SESSION) return true;
+  return args.some(arg => typeof arg === 'string' &&
+    (arg === '--auto-connect' || arg === '--cdp' || arg.startsWith('--cdp=') || arg.startsWith('--session=' + SESSION)));
+}
+
+/**
+ * Computes child env for `agent-browser` invocations:
+ * - User Chrome/Edge takeover sessions default to `0` (keep daemon alive) so
+ *   approved remote-debugging prompts do not expire after 3 minutes of idle.
+ * - Clean/background sessions fall back to `IDLE_MS` (`180000`) unless the
+ *   caller explicitly provides `AGENT_BROWSER_IDLE_TIMEOUT_MS`.
+ */
+function browserCallEnv(args, env = process.env) {
+  const fallback = isUserTakeoverCall(args) ? '0' : IDLE_MS;
+  return { ...env, AGENT_BROWSER_IDLE_TIMEOUT_MS: resolveIdleMs(env, fallback) };
+}
+
 function call(binary, args, timeout) {
   let out;
   try {
-    // The idle daemon closes after the configured quiet time (default 3 minutes), so a
-    // long-running background browser does not sit in memory for nothing.
-    const env = { ...process.env, AGENT_BROWSER_IDLE_TIMEOUT_MS: IDLE_MS };
+    const env = browserCallEnv(args, process.env);
     out = execFileSync(binary, args, { encoding: 'utf8', windowsHide: true, timeout, env, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     if (!err.stdout) throw new Error(NO_ANSWER);
@@ -314,4 +332,4 @@ function chromeFlags(expectedBrowser) {
   return ['--session', route.session, ...route.flags];
 }
 
-module.exports = { bidiTarget, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl };
+module.exports = { bidiTarget, browserCallEnv, connectTarget, connect, disconnect, webPerform, withRoute, usable, chromeFlags, routeFor, edgeCdpUrl };

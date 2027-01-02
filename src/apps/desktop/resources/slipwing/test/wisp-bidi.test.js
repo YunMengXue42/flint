@@ -240,6 +240,7 @@ function startWispServer(handlers = {}, page = { url: 'https://example.test/home
       resolve({
         url: 'ws://127.0.0.1:' + server.address().port + '/session',
         calls, state, emit,
+        dropSockets: () => { for (const client of clients) client.socket.destroy(); },
         close: () => new Promise(done => { for (const client of clients) client.socket.destroy(); server.close(done); server.closeAllConnections?.(); }),
       });
     });
@@ -1088,6 +1089,42 @@ test('wisp-http unwraps W3C BiDi BytesValue cookies and script-web retries late 
     });
   } finally {
     home.drop();
+    await wisp.closeAll();
+    await server.close();
+  }
+});
+
+test('send() refreshes idle timer and socket.onclose clears it without poisoning reconnect', async () => {
+  const server = await startWispServer();
+  try {
+    // 1. Continuous send() activity keeps an otherwise-short idleTimer alive.
+    const activeClient = new wisp.WispBiDi({ url: server.url, idleTimeoutMs: 120 });
+    await activeClient.ensure();
+    for (let i = 0; i < 4; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await activeClient.send('browsingContext.getTree', { maxDepth: 0 });
+    }
+    assert.equal(activeClient.closed, false, 'active send() calls must keep the Wisp client open');
+    await activeClient.close();
+
+    // 2. Unexpected transport drop clears #idleTimer so waiting past idleTimeoutMs
+    //    does NOT permanently mark the instance closed=true.
+    const dropClient = new wisp.WispBiDi({ url: server.url, idleTimeoutMs: 60 });
+    await dropClient.ensure();
+    server.dropSockets();
+    await new Promise(resolve => setTimeout(resolve, 140));
+    assert.equal(dropClient.closed, false, 'socket drop must not poison client with closed=true');
+    const reconnected = await dropClient.ensure();
+    assert.ok(reconnected.sessionId, 'client must reconnect cleanly after waiting past idleTimeoutMs');
+    await dropClient.close();
+
+    // 3. idleTimeoutMs: 0 disables idle auto-close entirely.
+    const resident = new wisp.WispBiDi({ url: server.url, idleTimeoutMs: 0 });
+    await resident.ensure();
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(resident.closed, false);
+    await resident.close();
+  } finally {
     await wisp.closeAll();
     await server.close();
   }

@@ -131,6 +131,9 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
   const deviceSizeRef = useRef<{ width: number; height: number }>({ width: 1024, height: 720 });
   const lastMoveTsRef = useRef<number>(0);
   const composingRef = useRef<boolean>(false);
+  const reconnectAttemptsRef = useRef<number>(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hadConnectedRef = useRef<boolean>(false);
 
   const releasePreviewTarget = useCallback(() => {
     const owned = targetRef.current;
@@ -219,8 +222,14 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
 
   // Connect live CDP Screencast whenever `renderMode === 'live'`.
   useEffect(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     const connectionUrl = activeUrlRef.current;
     if (renderMode !== 'live' || !hasActiveUrl || !connectionUrl) {
+      reconnectAttemptsRef.current = 0;
+      hadConnectedRef.current = false;
       clientRef.current?.dispose();
       clientRef.current = null;
       releasePreviewTarget();
@@ -233,6 +242,20 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
     setLiveState('connecting');
     setLiveError(null);
     setHasFrame(false);
+
+    const scheduleReconnect = () => {
+      if (cancelled || !hadConnectedRef.current) return;
+      const attempt = reconnectAttemptsRef.current;
+      if (attempt >= 3) return;
+      reconnectAttemptsRef.current = attempt + 1;
+      const delayMs = 1000 * Math.pow(2, attempt);
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!cancelled) {
+          setReloadNonce(n => n + 1);
+        }
+      }, delayMs);
+    };
 
     const start = async () => {
       try {
@@ -263,11 +286,14 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
           onStateChange: (state, detail) => {
             if (cancelled) return;
             if (state === 'connected') {
+              hadConnectedRef.current = true;
+              reconnectAttemptsRef.current = 0;
               setLiveState('connected');
               setLiveError(null);
             } else if (state === 'error' || state === 'closed') {
               setLiveState('error');
               setLiveError(detail || '指纹浏览器实时画面连接已断开');
+              scheduleReconnect();
             }
           },
         });
@@ -292,6 +318,10 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
 
     return () => {
       cancelled = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       clientRef.current?.dispose();
       clientRef.current = null;
     };
@@ -359,6 +389,7 @@ export const BrowserPreviewPanel: React.FC<BrowserPreviewPanelProps> = ({
     if (renderMode === 'live' && clientRef.current && liveState === 'connected') {
       void clientRef.current.reload().catch(() => {});
     } else {
+      reconnectAttemptsRef.current = 0;
       setReloadNonce(n => n + 1);
     }
   }, [renderMode, liveState]);

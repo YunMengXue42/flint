@@ -22,7 +22,7 @@ use openbitfun_core::service::config::types::AIConfig;
 use openbitfun_core::service::config::ConfigService;
 use openbitfun_core::service::fingerprint_browser::{
     bidi_url_for_port, build_camoufox_launch_plan, build_chromium_launch_args,
-    build_slipwing_browser_env_for_engine, load_active_manifest_for_engine,
+    build_slipwing_browser_env_for_engine_with_idle, load_active_manifest_for_engine,
     remove_active_manifest_for_engine, resolve_effective_executable_with_bundled,
     resolve_engine_runtime_root, resolve_profiles_root, resolve_runtime_root,
     save_active_manifest_for_engine, should_recycle_idle_instance, BrowserEngineKind,
@@ -475,7 +475,13 @@ pub fn resolve_slipwing_env_for_config(ai: &AIConfig) -> Vec<(String, String)> {
     // A running camoufox instance of the same profile exposes its live
     // WebDriver BiDi port so the Wisp driver can attach to it directly.
     let bidi_port = runtime.running_bidi_port(&profile.id);
-    build_slipwing_browser_env_for_engine(effective_engine, &executable, &profile, bidi_port)
+    build_slipwing_browser_env_for_engine_with_idle(
+        effective_engine,
+        &executable,
+        &profile,
+        bidi_port,
+        cfg.idle_timeout_secs,
+    )
 }
 
 /// Non-blocking startup bootstrap: if the fingerprint browser is enabled with

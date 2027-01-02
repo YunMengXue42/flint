@@ -281,4 +281,96 @@ describe('BrowserPreviewPanel iframe fallback', () => {
       globalThis.WebSocket = originalWs;
     }
   });
+
+  it('auto-reconnects after an unexpected live CDP disconnect and stops after retry budget', async () => {
+    vi.useFakeTimers();
+    const originalWs = globalThis.WebSocket;
+    FakeWebSocket.instances = [];
+    // @ts-expect-error test double
+    globalThis.WebSocket = FakeWebSocket;
+    const targetPayload = {
+      profileId: 'agent-default',
+      cdpPort: 9333,
+      cdpUrl: 'http://127.0.0.1:9333',
+      targetId: 'target-reconnect-check',
+      pageWsUrl: 'ws://127.0.0.1:9333/devtools/page/target-reconnect-check',
+      url: 'https://example.test/',
+      title: 'Example',
+    };
+    try {
+      browserApiMocks.openPreviewTarget.mockClear();
+      browserApiMocks.openPreviewTarget.mockResolvedValue(targetPayload);
+      browserApiMocks.getStatus.mockResolvedValueOnce({
+        installed: true,
+        enabled: true,
+        engine: 'chromium',
+      });
+
+      const flush = async () => {
+        for (let i = 0; i < 6; i += 1) {
+          await act(async () => {
+            await Promise.resolve();
+          });
+        }
+      };
+
+      await act(async () => {
+        root.render(<BrowserPreviewPanel url="https://example.test/" />);
+      });
+      await flush();
+
+      const ws1 = FakeWebSocket.instances[0];
+      expect(ws1).toBeDefined();
+      await act(async () => {
+        ws1.open();
+      });
+      await flush();
+
+      // Unexpected close after connecting triggers first retry at 1000ms.
+      await act(async () => {
+        ws1.close();
+      });
+      expect(browserApiMocks.openPreviewTarget).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      await flush();
+      expect(browserApiMocks.openPreviewTarget).toHaveBeenCalledTimes(2);
+
+      // Reconnected socket opens; resetting budget and staying clean on unmount.
+      const ws2 = FakeWebSocket.instances[1];
+      expect(ws2).toBeDefined();
+      await act(async () => {
+        ws2.open();
+      });
+      await flush();
+
+      // Exhaust 3 consecutive reconnect attempts (1s, 2s, 4s).
+      for (const waitMs of [1000, 2000, 4000]) {
+        const current = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+        await act(async () => {
+          current.close();
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(waitMs);
+        });
+        await flush();
+      }
+      expect(browserApiMocks.openPreviewTarget).toHaveBeenCalledTimes(5);
+
+      const finalWs = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+      await act(async () => {
+        finalWs.close();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      await flush();
+      expect(browserApiMocks.openPreviewTarget).toHaveBeenCalledTimes(5);
+    } finally {
+      globalThis.WebSocket = originalWs;
+      vi.useRealTimers();
+    }
+  });
 });

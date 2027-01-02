@@ -391,6 +391,32 @@ pub fn build_slipwing_browser_env_for_engine(
     }
 }
 
+/// Extends [`build_slipwing_browser_env_for_engine`] by forwarding the
+/// configured `idle_timeout_secs` (`0` disables idle shutdown) to the matching
+/// Slipwing driver environment variable:
+/// - `Camoufox`: `FLINT_WISP_IDLE_TIMEOUT_MS`
+/// - `Chromium`: `AGENT_BROWSER_IDLE_TIMEOUT_MS`
+pub fn build_slipwing_browser_env_for_engine_with_idle(
+    engine: BrowserEngineKind,
+    executable_path: &Path,
+    profile: &FingerprintProfile,
+    bidi_port: Option<u16>,
+    idle_timeout_secs: u64,
+) -> Vec<(String, String)> {
+    let mut env =
+        build_slipwing_browser_env_for_engine(engine, executable_path, profile, bidi_port);
+    let idle_ms = idle_timeout_secs.saturating_mul(1000).to_string();
+    match engine {
+        BrowserEngineKind::Camoufox => {
+            env.push(("FLINT_WISP_IDLE_TIMEOUT_MS".to_string(), idle_ms));
+        }
+        BrowserEngineKind::Chromium => {
+            env.push(("AGENT_BROWSER_IDLE_TIMEOUT_MS".to_string(), idle_ms));
+        }
+    }
+    env
+}
+
 /// Deterministic idle-recycle predicate.
 ///
 /// Recycles a running instance when `idle_timeout_secs > 0` and at least that
@@ -693,6 +719,61 @@ mod tests {
         assert!(no_port_map.contains_key("FLINT_WISP_ENGINE"));
         assert!(no_port_map.contains_key("FLINT_WISP_PROFILE_ID"));
         assert!(!no_port_map.contains_key("FLINT_WISP_BIDI_URL"));
+
+        // With idle forwarding, both engines receive matching millisecond env vars,
+        // and 0 propagates literally to disable idle shutdown.
+        let camoufox_idle: std::collections::HashMap<_, _> =
+            build_slipwing_browser_env_for_engine_with_idle(
+                BrowserEngineKind::Camoufox,
+                &PathBuf::from("C:/fp/camoufox.exe"),
+                &profile,
+                Some(9333),
+                300,
+            )
+            .into_iter()
+            .collect();
+        assert_eq!(
+            camoufox_idle
+                .get("FLINT_WISP_IDLE_TIMEOUT_MS")
+                .map(String::as_str),
+            Some("300000")
+        );
+        assert!(!camoufox_idle.contains_key("AGENT_BROWSER_IDLE_TIMEOUT_MS"));
+
+        let camoufox_resident: std::collections::HashMap<_, _> =
+            build_slipwing_browser_env_for_engine_with_idle(
+                BrowserEngineKind::Camoufox,
+                &PathBuf::from("C:/fp/camoufox.exe"),
+                &profile,
+                Some(9333),
+                0,
+            )
+            .into_iter()
+            .collect();
+        assert_eq!(
+            camoufox_resident
+                .get("FLINT_WISP_IDLE_TIMEOUT_MS")
+                .map(String::as_str),
+            Some("0")
+        );
+
+        let chromium_idle: std::collections::HashMap<_, _> =
+            build_slipwing_browser_env_for_engine_with_idle(
+                BrowserEngineKind::Chromium,
+                &PathBuf::from("C:/fp/chrome.exe"),
+                &profile,
+                None,
+                600,
+            )
+            .into_iter()
+            .collect();
+        assert_eq!(
+            chromium_idle
+                .get("AGENT_BROWSER_IDLE_TIMEOUT_MS")
+                .map(String::as_str),
+            Some("600000")
+        );
+        assert!(!chromium_idle.contains_key("FLINT_WISP_IDLE_TIMEOUT_MS"));
     }
 
     #[test]

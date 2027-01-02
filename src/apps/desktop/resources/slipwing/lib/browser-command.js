@@ -5,6 +5,15 @@ const { resolve } = require('node:path');
 const IDLE_MS = '180000';
 const USER_SESSION = 'agent-desktop-web';
 
+function resolveIdleMs(env = process.env, fallback = IDLE_MS) {
+  const raw = env?.AGENT_BROWSER_IDLE_TIMEOUT_MS;
+  if (raw === undefined || raw === null) return fallback;
+  const text = String(raw).trim();
+  if (!text) return fallback;
+  const num = Number(text);
+  return Number.isFinite(num) && num >= 0 ? String(Math.floor(num)) : fallback;
+}
+
 function hasAttach(flags) {
   return Array.isArray(flags) && flags.some(arg => typeof arg === 'string' &&
     (arg === '--auto-connect' || arg === '--cdp' || arg.startsWith('--cdp=')));
@@ -30,7 +39,10 @@ function browserCommand(binary, args, env = process.env) {
     throw Object.assign(new Error('Invalid or conflicting managed browser session.'), { code: 'INVALID_ARGS' });
   }
   if (attached || probe || httpOnly || !env.SLIPWING_GUARD) {
-    return { binary, args, env: { ...env, AGENT_BROWSER_IDLE_TIMEOUT_MS: IDLE_MS } };
+    // Persistent user-browser takeovers default to no idle auto-shutdown ('0')
+    // while still honoring an explicit caller AGENT_BROWSER_IDLE_TIMEOUT_MS.
+    const defaultIdle = attached ? '0' : IDLE_MS;
+    return { binary, args, env: { ...env, AGENT_BROWSER_IDLE_TIMEOUT_MS: resolveIdleMs(env, defaultIdle) } };
   }
   if (!/^[\w][\w.-]{0,127}$/.test(session ?? '') || session === USER_SESSION ||
       args.some(arg => /^--(?:namespace|idle-timeout)(?:=|$)/.test(arg)) ||
@@ -47,4 +59,4 @@ function browserCommand(binary, args, env = process.env) {
   };
 }
 
-module.exports = { browserCommand, hasAttach, IDLE_MS, USER_SESSION };
+module.exports = { browserCommand, hasAttach, IDLE_MS, resolveIdleMs, USER_SESSION };

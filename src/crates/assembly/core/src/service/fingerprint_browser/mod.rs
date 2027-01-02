@@ -14,7 +14,8 @@ pub mod types;
 pub use flags::{
     bidi_url_for_port, build_camoufox_config_json, build_camoufox_launch_plan,
     build_chromium_launch_args, build_fingerprint_flags, build_slipwing_browser_env,
-    build_slipwing_browser_env_for_engine, encode_camou_config_env, generate_random_seed,
+    build_slipwing_browser_env_for_engine, build_slipwing_browser_env_for_engine_with_idle,
+    encode_camou_config_env, generate_random_seed,
     host_default_platform, sanitize_disable_spoofing, should_recycle_idle_instance,
     CamoufoxLaunchPlan, VALID_BRANDS, VALID_DISABLE_SPOOFING_ITEMS, VALID_PLATFORMS,
 };

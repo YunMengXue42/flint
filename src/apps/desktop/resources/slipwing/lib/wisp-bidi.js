@@ -429,6 +429,7 @@ class WispBiDi {
     if (!this.#socket || this.#socket.readyState !== 1) return Promise.reject(new Error('The Wisp engine is not connected.'));
     const id = ++this.#nextId;
     this.#socket.send(JSON.stringify({ id, method, params }));
+    if (!this.closed) this.#touch();
     const home = process.env.AGENT_DESKTOP_HOME;
     if (home && Date.now() - (this.lastActivityWrite ?? 0) >= 500) {
       this.lastActivityWrite = Date.now();
@@ -478,6 +479,7 @@ class WispBiDi {
       socket.onclose = () => {
         finish(reject, new Error('The Wisp engine closed the connection before opening at ' + this.url + '.'));
         if (this.#socket === socket) {
+          this.#stopIdle();
           this.#socket = undefined;
           this.sessionId = undefined;
           this.context = undefined;
@@ -546,6 +548,7 @@ class WispBiDi {
 
   #touch() {
     this.#stopIdle();
+    if (this.closed || !this.#socket) return;
     if (this.idleTimeoutMs > 0) {
       this.#idleTimer = setTimeout(() => { this.close().catch(() => {}); }, this.idleTimeoutMs);
       // 不让空闲回收定时器单独拖住短命 CLI 进程退出

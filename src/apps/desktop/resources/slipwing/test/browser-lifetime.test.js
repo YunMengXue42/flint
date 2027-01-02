@@ -108,13 +108,13 @@ test('space close surfaces BROWSER_BUSY and does not touch a sign-in window', as
   assert.equal(touched, false);
 });
 
-test('Chrome/Edge attach is not put in a browser kill job', () => {
+test('Chrome/Edge attach is not put in a browser kill job and keeps takeover alive', () => {
   for (const flags of [['--auto-connect'],['--cdp','ws://127.0.0.1:9300/devtools/browser/test'],['--cdp=http://127.0.0.1:9333']]) {
     const args = ['--session','agent-desktop-web', ...flags, '--json','tab','list'];
     const cmd = browserCommand('ab', args, env);
     assert.equal(cmd.binary, 'ab');
     assert.deepEqual(cmd.args, args);
-    assert.equal(cmd.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, '180000');
+    assert.equal(cmd.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, '0');
   }
 });
 
@@ -201,4 +201,28 @@ test('MCP EOF and request cancellation terminate the live workflow worker', { ti
       assert.throws(() => process.kill(pid, 0), {code:'ESRCH'});
     } finally { input.destroy(); rmSync(dir, {recursive:true,force:true}); }
   }
+});
+
+test('user-attached Chrome/Edge takeover defaults to no idle shutdown and honors explicit timeout', () => {
+  const { resolveIdleMs } = require('../lib/browser-command');
+  const { browserCallEnv } = require('../lib/web-page');
+  const attachArgs = ['--session', 'agent-desktop-web', '--auto-connect', '--json', 'tab', 'list'];
+
+  const defaultAttach = browserCommand('ab', attachArgs, { SLIPWING_GUARD: 'host', SLIPWING_OWNER_PID: '123' });
+  assert.equal(defaultAttach.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, '0');
+
+  const explicitAttach = browserCommand('ab', attachArgs, {
+    SLIPWING_GUARD: 'host',
+    SLIPWING_OWNER_PID: '123',
+    AGENT_BROWSER_IDLE_TIMEOUT_MS: '600000',
+  });
+  assert.equal(explicitAttach.env.AGENT_BROWSER_IDLE_TIMEOUT_MS, '600000');
+
+  assert.equal(resolveIdleMs({}), '180000');
+  assert.equal(resolveIdleMs({ AGENT_BROWSER_IDLE_TIMEOUT_MS: '0' }), '0');
+  assert.equal(resolveIdleMs({ AGENT_BROWSER_IDLE_TIMEOUT_MS: '45000' }), '45000');
+  assert.equal(resolveIdleMs({ AGENT_BROWSER_IDLE_TIMEOUT_MS: 'invalid' }), '180000');
+  assert.equal(browserCallEnv(attachArgs, { AGENT_BROWSER_IDLE_TIMEOUT_MS: '300000' }).AGENT_BROWSER_IDLE_TIMEOUT_MS, '300000');
+  assert.equal(browserCallEnv(['--session', 'clean-bg', '--json', 'open'], { AGENT_BROWSER_IDLE_TIMEOUT_MS: '300000' }).AGENT_BROWSER_IDLE_TIMEOUT_MS, '300000');
+  assert.equal(browserCallEnv(['--session', 'clean-bg', '--json', 'open'], {}).AGENT_BROWSER_IDLE_TIMEOUT_MS, '180000');
 });

@@ -21,7 +21,7 @@ use log::{info, warn};
 use openbitfun_core::service::config::types::FingerprintBrowserConfig;
 use openbitfun_core::service::fingerprint_browser::{
     bidi_url_for_port, build_camoufox_launch_plan, build_chromium_launch_args,
-    build_slipwing_browser_env_for_engine, load_active_manifest_for_engine,
+    build_slipwing_browser_env_for_engine_with_idle, load_active_manifest_for_engine,
     remove_active_manifest_for_engine, resolve_effective_executable_with_bundled,
     resolve_engine_runtime_root, resolve_profiles_root, resolve_runtime_root,
     save_active_manifest_for_engine, should_recycle_idle_instance, BrowserEngineKind,
@@ -598,6 +598,9 @@ impl DaemonFingerprintBrowserRuntime {
                             "Recycling idle fingerprint browser profile '{}' after {}s without use",
                             profile, idle_timeout_secs
                         );
+                        eprintln!(
+                            "[flint-daemon] fingerprint_browser idle_recycle profile={profile} idle_timeout_secs={idle_timeout_secs}"
+                        );
                         match slot.stop() {
                             Ok(()) => {
                                 if let Some(port) = wisp_port {
@@ -607,21 +610,29 @@ impl DaemonFingerprintBrowserRuntime {
                             }
                             Err(e) => {
                                 warn!("Failed to recycle idle fingerprint browser: {e}");
+                                eprintln!(
+                                    "[flint-daemon] fingerprint_browser idle_recycle_failed profile={profile} error={e}"
+                                );
                                 return true;
                             }
                         }
                     }
                     list.push(p.info.clone());
                 }
-                Ok(Some(_)) => match slot.stop() {
-                    Ok(()) => {
-                        if let Some(port) = wisp_port {
-                            self.clear_wisp_route_for_port(port);
+                Ok(Some(exit_status)) => {
+                    eprintln!(
+                        "[flint-daemon] fingerprint_browser process_exited profile={profile} status={exit_status}"
+                    );
+                    match slot.stop() {
+                        Ok(()) => {
+                            if let Some(port) = wisp_port {
+                                self.clear_wisp_route_for_port(port);
+                            }
+                            return false;
                         }
-                        return false;
+                        Err(e) => warn!("Failed to clean up exited fingerprint browser: {e}"),
                     }
-                    Err(e) => warn!("Failed to clean up exited fingerprint browser: {e}"),
-                },
+                }
                 Err(e) => warn!("Failed to query fingerprint browser profile '{profile}': {e}"),
             }
             // On cleanup/query failure keep ownership for retry, but don't
@@ -837,7 +848,13 @@ impl DaemonFingerprintBrowserRuntime {
         // A running camoufox instance of the same profile exposes its live
         // WebDriver BiDi port so the Wisp driver can attach to it directly.
         let bidi_port = self.running_bidi_port(&profile.id);
-        build_slipwing_browser_env_for_engine(effective_engine, &executable, &profile, bidi_port)
+        build_slipwing_browser_env_for_engine_with_idle(
+            effective_engine,
+            &executable,
+            &profile,
+            bidi_port,
+            cfg.idle_timeout_secs,
+        )
     }
 
     fn running_bidi_port(&self, profile_id: &str) -> Option<u16> {

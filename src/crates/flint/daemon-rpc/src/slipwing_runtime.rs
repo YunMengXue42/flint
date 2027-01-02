@@ -133,6 +133,66 @@ fn build_connect_cli_args(
     Ok(args)
 }
 
+/// Resolves loopback socket addresses for a validated Wisp BiDi WebSocket URL.
+/// Returns `None` for non-loopback hosts or URLs missing an explicit port.
+fn parse_loopback_socket_addrs(raw_url: &str) -> Option<Vec<std::net::SocketAddr>> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let port = parsed.port()?;
+    match parsed.host()? {
+        url::Host::Ipv4(ip) if std::net::IpAddr::V4(ip).is_loopback() => {
+            Some(vec![std::net::SocketAddr::from((ip, port))])
+        }
+        url::Host::Ipv6(ip) if std::net::IpAddr::V6(ip).is_loopback() => {
+            Some(vec![std::net::SocketAddr::from((ip, port))])
+        }
+        url::Host::Domain(domain)
+            if domain
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("localhost") =>
+        {
+            Some(vec![
+                std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+            ])
+        }
+        _ => None,
+    }
+}
+
+/// Lightweight loopback-only TCP reachability probe for a Wisp BiDi endpoint.
+///
+/// Bypasses system/HTTP proxies completely and never sends `session.new`, so it
+/// will not occupy Camoufox's single active WebDriver BiDi session slot.
+async fn probe_wisp_bidi_reachable(bidi_url: &str, budget: Duration) -> bool {
+    let Some(addrs) = parse_loopback_socket_addrs(bidi_url) else {
+        return false;
+    };
+    for addr in addrs {
+        if let Ok(Ok(_stream)) = timeout(budget, tokio::net::TcpStream::connect(addr)).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolves `AGENT_BROWSER_IDLE_TIMEOUT_MS` for `agent-browser` probe calls:
+/// honors an explicit non-negative integer env var, otherwise defaults to
+/// `"0"` for user browser takeover routes (Chrome/Edge) or `"180000"`.
+fn resolve_probe_idle_timeout_ms(is_user_takeover: bool) -> String {
+    if let Some(raw) = std::env::var("AGENT_BROWSER_IDLE_TIMEOUT_MS")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.parse::<u64>().is_ok())
+    {
+        return raw;
+    }
+    if is_user_takeover {
+        "0".to_string()
+    } else {
+        "180000".to_string()
+    }
+}
+
 /// Validates a persisted Slipwing browser session identifier before passing it to CLI flags.
 fn is_safe_slipwing_session_id(session: &str) -> bool {
     let trimmed = session.trim();
@@ -1437,10 +1497,17 @@ impl DaemonSlipwingRuntime {
             return status;
         }
 
-        // A Wisp route has no agent-browser session to enumerate; probing it
-        // as Chrome would leave a live engine looking like a dead Chrome
-        // session. Keep it `stale` (unprobed) with its wisp identity.
+        // A Wisp route has no agent-browser session to enumerate; perform a
+        // lightweight loopback TCP probe (proxy-free, never opening BiDi
+        // `session.new`) so live Camoufox engines are reported as `connected`
+        // instead of unconditionally stuck on `stale`.
         if connected_browser.as_deref() == Some("wisp") {
+            if let Some(bidi_url) = route.bidi_url.as_deref() {
+                if probe_wisp_bidi_reachable(bidi_url, Duration::from_millis(300)).await {
+                    status.status = "connected".to_string();
+                    status.connected = true;
+                }
+            }
             return status;
         }
 
@@ -1464,7 +1531,9 @@ impl DaemonSlipwingRuntime {
                     } else if route.auto_connect {
                         tab_cmd.arg("--auto-connect");
                     } else { return status; }
-                    tab_cmd.env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "180000").args(["--json", "tab", "list"]);
+                    let is_user_takeover = route.auto_connect || route.cdp_url.is_some();
+                    let idle_ms = resolve_probe_idle_timeout_ms(is_user_takeover);
+                    tab_cmd.env("AGENT_BROWSER_IDLE_TIMEOUT_MS", idle_ms).args(["--json", "tab", "list"]);
                     if let Ok(tab_out) =
                         run_command_with_timeout(tab_cmd, Duration::from_secs(3)).await
                     {
@@ -2975,11 +3044,58 @@ mod tests {
         assert_eq!(status.browser_connection.connected_browser.as_deref(), Some("wisp"));
         assert_eq!(status.browser_connection.bidi_url.as_deref(), Some("ws://127.0.0.1:9333/session"));
         assert_eq!(status.browser_connection.cdp_url, None);
-        // Unprobed Wisp routes stay `stale` rather than being reported as a
-        // dead Chrome session; the wisp identity is what distinguishes them.
+        // Unprobed unreachable Wisp routes stay `stale` rather than being
+        // reported as a dead Chrome session; the wisp identity distinguishes them.
         assert_eq!(status.browser_connection.status, "stale");
         assert!(!status.browser_connection.connected);
         let _ = fs::remove_file(&route);
+    }
+
+    #[tokio::test]
+    async fn probe_browser_connection_reports_reachable_wisp_route_as_connected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let f = Fixture::new("probe-wisp-live");
+        let route = web_route_file(f.runtime.data_dir());
+        let bidi = format!("ws://127.0.0.1:{port}/session");
+        fs::write(
+            &route,
+            format!(r#"{{"session":"agent-desktop-web","engine":"wisp","bidi":"{bidi}"}}"#),
+        )
+        .unwrap();
+        let status = f.runtime.get_status().await;
+        assert_eq!(
+            status.browser_connection.connected_browser.as_deref(),
+            Some("wisp")
+        );
+        assert_eq!(status.browser_connection.bidi_url.as_deref(), Some(bidi.as_str()));
+        assert_eq!(status.browser_connection.status, "connected");
+        assert!(status.browser_connection.connected);
+        drop(listener);
+        let after_stop = f.runtime.get_status().await;
+        assert_eq!(after_stop.browser_connection.status, "stale");
+        assert!(!after_stop.browser_connection.connected);
+        let _ = fs::remove_file(&route);
+    }
+
+    #[test]
+    fn resolve_probe_idle_timeout_ms_defaults_safely_and_honors_env() {
+        assert_eq!(resolve_probe_idle_timeout_ms(true), "0");
+        assert_eq!(resolve_probe_idle_timeout_ms(false), "180000");
+        assert!(parse_loopback_socket_addrs("ws://10.0.0.1:9333/session").is_none());
+        assert!(parse_loopback_socket_addrs("ws://127.0.0.1/session").is_none());
+        assert_eq!(
+            parse_loopback_socket_addrs("ws://127.0.0.1:9333/session")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            parse_loopback_socket_addrs("ws://localhost:9333/session")
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]
